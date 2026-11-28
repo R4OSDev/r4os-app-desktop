@@ -127,6 +127,11 @@ impl State {
         (self.model.windows.windows().get(index)?.id() == Some(id)).then_some(index)
     }
     pub fn count(&self) -> usize { self.model.windows.windows().len() }
+    pub fn reserve(&mut self, len: usize) -> bool {
+        self.consoles.reserve(len) && self.texts.reserve(len) && self.pending.reserve(len)
+            && self.scroll.reserve(len) && self.launches.reserve(len) && self.mirror.reserve(len)
+            && self.model.reserve(len)
+    }
     pub fn ensure(&mut self, len: usize) -> bool {
         len <= i32::MAX as usize + 1 && self.consoles.ensure_with(len, |_| Snapshot::empty())
             && self.texts.ensure(len) && self.pending.ensure(len) && self.scroll.ensure(len)
@@ -167,7 +172,7 @@ impl State {
         tick: u64,
     ) {
         model::announce(
-            &self.model.windows,
+            &mut self.model.windows,
             &self.model.clients,
             &mut self.model.gui_pending,
             change,
@@ -295,6 +300,21 @@ impl State {
             crate::windows::service_mirror::Outcome::Acknowledged
         )
     }
+    pub fn refresh_frames(
+        &mut self, indices: core::ops::Range<usize>, session: &mut Session<'_, '_>,
+        areas: &[Rect], dirty: &mut Dirty, tick: u64,
+    ) -> bool {
+        let frames = self.model.refresh_frames(indices.clone(), session, areas, dirty, tick);
+        if frames.metadata.any() {
+            dirty.invalidate(self.bounds.taskbar);
+            for i in indices {
+                if frames.metadata.contains(i) {
+                    self.mirror.queue_geometry(i, tick, 1);
+                }
+            }
+        }
+        frames.changed
+    }
     /// # Safety
     /// Caller holds the actual current Desktop host claim and keeps exact
     /// process/resource retirement in `graphics` through every detach.
@@ -358,15 +378,9 @@ impl State {
                 self.scroll[i] = Scroll::default();
             }
         }
-        let frames = self.model.refresh_frames(app, session, areas, dirty, tick);
-        let mut changed = report.changed || frames.changed;
-        if frames.metadata.any() {
-            dirty.invalidate(self.bounds.taskbar);
-        }
+        let frames_changed = self.refresh_frames(0..self.count(), session, areas, dirty, tick);
+        let mut changed = report.changed || frames_changed;
         for i in 0..self.count() {
-            if frames.metadata.contains(i) {
-                self.mirror.queue_geometry(i, tick, 1);
-            }
             let win = &self.model.windows.windows()[i];
             let handle = self.model.clients.slots()[i].handle();
             let _ = self.pending[i].bind(handle);

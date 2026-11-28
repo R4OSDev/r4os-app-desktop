@@ -138,9 +138,13 @@ impl Controller {
         window.close();
         window
     }
+    pub fn reserve(&mut self, len: usize) -> bool {
+        if len <= self.windows.len() { return true; }
+        self.order.try_reserve(len - self.order.len()).is_ok() && self.windows.reserve(len)
+    }
     pub fn ensure(&mut self, len: usize) -> bool {
         if len <= self.windows.len() { return true; }
-        if self.order.try_reserve(len - self.order.len()).is_err() ||
+        if !self.reserve(len) ||
             !self.windows.ensure_with(len, Self::empty_window) { return false; }
         self.order.extend(self.order.len()..len);
         true
@@ -549,6 +553,20 @@ impl Controller {
 mod tests {
     use super::*;
     const AREA: Rect = Rect::new(0, 0, 1280, 684);
+    #[test]
+    fn reserving_storage_never_publishes_a_partial_window() {
+        let mut windows = Controller::default();
+        let initial = windows.windows().len();
+        let id = windows.windows()[0].id();
+        assert!(windows.reserve(21));
+        assert_eq!(windows.windows().len(), initial);
+        assert_eq!(windows.stack().count(), initial);
+        assert!(!windows.reserve(usize::MAX));
+        assert_eq!(windows.windows()[0].id(), id);
+        assert_eq!(windows.stack().count(), initial);
+        assert!(windows.ensure(21));
+        assert_eq!(windows.stack().count(), 21);
+    }
     #[test]
     fn stacking_survives_focus_changes_and_taskbar_pages() {
         let mut wm = Controller::default();

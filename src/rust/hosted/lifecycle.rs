@@ -157,7 +157,7 @@ unsafe fn synchronize_observed(
             if info.window_id != index as i32 {
                 let _ = gui.associate(&handle, index);
             }
-            let _ = gui.publish(handle.instance_id, &window.gui_info(index));
+            window.publish_gui_info(index, info.window_id != index as i32, |id, value| gui.publish(id, value));
             Outcome::Unchanged
         }
     }

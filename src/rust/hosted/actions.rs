@@ -48,6 +48,9 @@ fn generation(hosted: &Hosted, index: usize) -> u64 {
     }
 }
 impl Actions {
+    pub fn reserve(&mut self, len: usize) -> bool {
+        self.scene_generations.reserve(len) && self.native.reserve(len) && self.slots.reserve(len)
+    }
     pub fn ensure(&mut self, len: usize) -> bool { self.scene_generations.ensure(len) && self.native.ensure(len) && self.slots.ensure(len) }
     pub(super) fn sync(
         &mut self,

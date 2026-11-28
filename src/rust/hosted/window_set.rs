@@ -169,6 +169,9 @@ impl<M: Memory, R: Receipt> Set<M, R> {
         }
     }
     pub fn len(&self) -> usize { self.windows.len() }
+    pub fn reserve(&mut self, len: usize) -> bool {
+        self.windows.reserve(len)
+    }
     pub fn ensure(&mut self, len: usize) -> bool where M: Clone {
         self.windows.ensure_with(len, |_| Window::new(self.memory.clone()))
     }

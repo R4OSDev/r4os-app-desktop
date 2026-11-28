@@ -59,6 +59,10 @@ pub struct Model {
     cancelled_launches: Slots<bool>,
 }
 impl Model {
+    pub fn reserve(&mut self, len: usize) -> bool {
+        self.clients.reserve(len) && self.gui_pending.reserve(len) && self.launches.reserve(len)
+            && self.cancelled_launches.reserve(len) && self.windows.reserve(len)
+    }
     pub fn ensure(&mut self, len: usize) -> bool {
         self.clients.ensure(len) && self.gui_pending.ensure(len) && self.launches.ensure(len)
             && self.cancelled_launches.ensure(len) && self.windows.ensure(len)
@@ -145,7 +149,7 @@ impl Model {
         );
         let change = self.windows.focus_or_restore(index);
         announce(
-            &self.windows,
+            &mut self.windows,
             &self.clients,
             &mut self.gui_pending,
             &change,
@@ -214,7 +218,7 @@ impl Model {
                     window.bind_instance(0);
                     if let Some(change) = self.windows.close_unbound(index) {
                         announce(
-                            &self.windows,
+                            &mut self.windows,
                             &self.clients,
                             &mut self.gui_pending,
                             &change,
@@ -315,7 +319,7 @@ impl Model {
             );
             let change = self.windows.focus_or_restore(index);
             announce(
-                &self.windows,
+                &mut self.windows,
                 &self.clients,
                 &mut self.gui_pending,
                 &change,
@@ -344,14 +348,14 @@ impl Model {
     }
     pub fn refresh_frames(
         &mut self,
-        _app: &App2<'_>,
+        indices: core::ops::Range<usize>,
         session: &mut Session<'_, '_>,
         work_areas: &[Rect],
         dirty: &mut Dirty,
         now: u64,
     ) -> FrameReport {
         let mut report = FrameReport::default();
-        for index in 0..self.windows.windows().len() {
+        for index in indices {
             let client = self.clients.slot_mut(index).unwrap();
             let window = self.windows.window_mut(index).unwrap();
             if !client.bound()
@@ -451,7 +455,7 @@ fn metadata(
     let geometry = gui
         .minimum_size(instance)
         .is_some_and(|size| window.set_min_client_size_in(size.w, size.h, work_area));
-    let _ = gui.publish_info(instance, &window.gui_info(index));
+    window.publish_gui_info(index, false, |id, value| gui.publish_info(id, value));
     changed |= window.set_title_appearance(gui.appearance(owner, index));
     Metadata {
         title: changed,
@@ -514,19 +518,20 @@ pub fn request_action_paint(
     );
 }
 pub fn announce(
-    windows: &Controller,
+    windows: &mut Controller,
     clients: &Clients,
     pending: &mut [super::gui_pending::Pending],
     change: &Changes,
     session: &mut Session<'_, '_>,
     now: u64,
 ) {
-    for (index, window) in windows.windows().iter().enumerate() {
+    for index in 0..windows.windows().len() {
+        let window = windows.window_mut(index).unwrap();
         if window.instance_id() == 0 || window.kind() != Kind::App {
             continue;
         }
         if change.geometry.contains(index) || change.minimized.contains(index) || change.maximized.contains(index) || change.restored.contains(index) {
-            let _ = Host::new(session).publish_info(window.instance_id(), &window.gui_info(index));
+            window.publish_gui_info(index, false, |id, value| Host::new(session).publish_info(id, value));
         }
         if change.minimized.contains(index) {
             pending[index].cancel_for(

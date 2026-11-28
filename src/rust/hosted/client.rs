@@ -154,6 +154,9 @@ impl Default for Clients {
     }
 }
 impl Clients {
+    pub fn reserve(&mut self, len: usize) -> bool {
+        self.slots.reserve(len)
+    }
     pub fn ensure(&mut self, len: usize) -> bool { self.slots.ensure(len) }
     pub fn slots(&self) -> &[Client] {
         &self.slots

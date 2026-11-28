@@ -12,9 +12,13 @@ impl<T> Slots<T> {
     pub fn from_fn(len: usize, mut make: impl FnMut(usize) -> T) -> Self {
         Self((0..len).map(&mut make).collect())
     }
+    /// Reserve backing storage without publishing a window index.
+    pub fn reserve(&mut self, len: usize) -> bool {
+        len <= self.0.len() || self.0.try_reserve(len - self.0.len()).is_ok()
+    }
     pub fn ensure_with(&mut self, len: usize, mut make: impl FnMut(usize) -> T) -> bool {
         if len <= self.0.len() { return true; }
-        if self.0.try_reserve(len - self.0.len()).is_err() { return false; }
+        if !self.reserve(len) { return false; }
         for i in self.0.len()..len { self.0.push(make(i)); }
         true
     }

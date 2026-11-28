@@ -77,8 +77,16 @@ struct SlotPlacement {
     normal: Rect,
     maximized_frame: Option<Rect>,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PublishedGeometry {
+    index: i32,
+    frame: Rect,
+    client: Rect,
+    flags: u32,
+}
 #[derive(Clone, Debug)]
 pub struct Window {
+    published: Option<PublishedGeometry>,
     id: Option<WindowId>,
     kind: Kind,
     starting: bool,
@@ -103,6 +111,7 @@ impl Window {
     pub fn new(kind: Kind, rect: Rect) -> Self {
         Self {
             id: WindowId::allocate(),
+            published: None,
             title_appearance: None,
             kind,
             starting: false,
@@ -264,6 +273,7 @@ impl Window {
     pub fn bind_instance(&mut self, id: u32) {
         // Even the same PID may be a newly admitted process generation.
         self.title_appearance = None;
+        self.published = None;
         self.instance_id = id;
     }
     pub fn set_title_appearance(
@@ -360,6 +370,7 @@ impl Window {
         self.title_appearance = None;
         self.starting = false;
         self.leave_fullscreen();
+        self.published = None;
         self.instance_id = 0;
         self.close_requested = false;
         self.close_requested_tick = 0;
@@ -498,6 +509,25 @@ impl Window {
                 Rect::new(r.x + 8, r.y + TITLE_H + 10, r.w - 16, r.h - TITLE_H - 18)
             },
         )
+    }
+    /// Remember only geometry the host accepted for this binding. An observed
+    /// association mismatch forces repair even when the screen has not moved.
+    pub fn publish_gui_info(
+        &mut self,
+        index: usize,
+        repair: bool,
+        send: impl FnOnce(u32, &r4os_contract::GuiWindowInfo) -> i32,
+    ) {
+        let info = self.gui_info(index);
+        let geometry = PublishedGeometry {
+            index: info.window_id,
+            frame: Rect::new(info.frame_x, info.frame_y, info.frame_w, info.frame_h),
+            client: Rect::new(info.client_x, info.client_y, info.client_w, info.client_h),
+            flags: info.flags,
+        };
+        if repair || self.published != Some(geometry) {
+            self.published = (send(self.instance_id, &info) == 0).then_some(geometry);
+        }
     }
     pub fn gui_info(&self, index: usize) -> r4os_contract::GuiWindowInfo {
         use r4os_contract::{GuiWindowFlag as flags, gui_window_flag_fullscreen};
@@ -690,6 +720,23 @@ mod tests {
     // Original twelve window.zig cases; keep current83 tiny/negative/extreme
     // work-area and captured-resize expectations with the window owner.
     use super::*;
+
+    #[test]
+    fn window_publication_retries_failures_and_resets_on_process_rebind() {
+        let mut window = Window::new(Kind::App, Rect::new(10, 20, 220, 120));
+        window.bind_instance(7);
+        let mut writes = 0;
+        let mut ok = |pid, _: &r4os_contract::GuiWindowInfo| { assert_eq!(pid, 7); writes += 1; 0 };
+        window.publish_gui_info(3, false, &mut ok);
+        window.publish_gui_info(3, false, &mut ok);
+        window.publish_gui_info(3, true, &mut ok);
+        window.set_normal(Rect::new(11, 20, 220, 120));
+        window.publish_gui_info(3, false, |_, _| -1);
+        window.publish_gui_info(3, false, &mut ok);
+        window.bind_instance(7);
+        window.publish_gui_info(3, false, &mut ok);
+        assert_eq!(writes, 4);
+    }
     fn manager() -> Window {
         Window::new(Kind::Manager, Rect::new(100, 80, 300, 160))
     }

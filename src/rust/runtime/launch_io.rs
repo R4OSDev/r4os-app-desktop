@@ -165,6 +165,9 @@ impl Default for Owner<'_> {
     }
 }
 impl<'a> Owner<'a> {
+    pub fn reserve(&mut self, len: usize) -> bool {
+        self.jobs.reserve(len)
+    }
     pub fn ensure(&mut self, len: usize) -> bool { self.jobs.ensure(len) }
     pub fn busy(&self) -> bool {
         self.jobs.iter().any(Option::is_some)

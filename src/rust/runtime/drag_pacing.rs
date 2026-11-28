@@ -2,6 +2,9 @@
 //! output. Managed outputs already own independent clocks and damage queues.
 use crate::render::geometry::{Dirty, Rect};
 const FALLBACK_NS: u64 = 16_666_667;
+fn period(interval: Option<u64>) -> u64 {
+    interval.filter(|n| (1_000_000..=100_000_000).contains(n)).unwrap_or(FALLBACK_NS)
+}
 
 /// Identifies the view present when a mouse resize was dispatched. A new
 /// generation is a wake-up hint; its contents still follow normal repaint
@@ -27,8 +30,26 @@ pub(super) struct Pacing {
     next: u64,
     force: bool,
     client: Option<ClientWait>,
+    last_background: Option<(crate::windows::window::WindowId, u64)>,
 }
 impl Pacing {
+    /// Extra wakes from an interactive software resize can take the producer's
+    /// new frame immediately. All other windows run at least once per refresh.
+    pub fn producer_only(
+        &mut self, owner: Option<crate::windows::window::WindowId>, now: u64, interval: Option<u64>,
+    ) -> bool {
+        let Some(owner) = owner else {
+            self.last_background = None;
+            return false;
+        };
+        if let Some((last_owner, last)) = self.last_background {
+            if owner == last_owner && now.checked_sub(last).is_some_and(|age| age < period(interval)) {
+                return true;
+            }
+        }
+        self.last_background = Some((owner, now));
+        false
+    }
     pub fn expect_client(&mut self, source: Option<ClientFrame>, now: u64, interval: Option<u64>) {
         // Yield a small part of the current refresh period to a responsive
         // producer. Replacing motion must never extend a stalled frame.
@@ -104,9 +125,7 @@ impl Pacing {
         self.last = self.desired.take();
         self.extras = Dirty::default();
         self.force = false;
-        let period = interval
-            .filter(|n| (1_000_000..=100_000_000).contains(n))
-            .unwrap_or(FALLBACK_NS);
+        let period = period(interval);
         // Anchor to output phase while input is continuous. A fresh gesture
         // gets its first picture immediately, even after a long idle.
         if self.next == 0 || now.saturating_sub(self.next) >= period {
@@ -138,6 +157,20 @@ fn contains(outer: Rect, r: Rect) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn intermediate_resize_wakes_keep_background_deadline_and_exact_owner() {
+        use crate::windows::window::{Kind, Window};
+        let one = Window::new(Kind::App, Rect::ZERO).id();
+        let two = Window::new(Kind::App, Rect::ZERO).id();
+        let mut pace = Pacing::default();
+        assert!(!pace.producer_only(one, 100, None));
+        assert!(pace.producer_only(one, 2_000_100, None));
+        assert!(pace.producer_only(one, 15_000_100, None));
+        assert!(!pace.producer_only(one, FALLBACK_NS + 100, None));
+        assert!(!pace.producer_only(two, FALLBACK_NS + 101, None));
+        assert!(!pace.producer_only(None, FALLBACK_NS + 102, None));
+        assert!(!pace.producer_only(two, FALLBACK_NS + 103, None));
+    }
     #[test]
     fn resize_wait_is_bounded_and_only_applies_to_the_requested_client() {
         let mut pacing = Pacing::default();

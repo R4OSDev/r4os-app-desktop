@@ -31,6 +31,9 @@ struct Intent {
     mode: u32,
 }
 impl Modes {
+    pub fn reserve(&mut self, len: usize) -> bool {
+        self.slots.reserve(len) && self.actions.reserve(len)
+    }
     pub fn ensure(&mut self, len: usize) -> bool { self.slots.ensure(len) && self.actions.ensure(len) }
     pub fn busy(&self) -> bool {
         self.pending

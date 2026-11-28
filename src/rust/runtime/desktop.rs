@@ -278,8 +278,17 @@ impl<'a, 'input> Desktop<'a, 'input> {
             .changes(&change, session, env.app, time.tick, &mut self.dirty);
     }
     fn ensure_window_storage(&mut self, len: usize) -> bool {
-        len <= i32::MAX as usize + 1 && self.work_areas.ensure_with(len, |_| Rect::ZERO) && self.loads.ensure(len) && self.windows.ensure(len)
-            && self.modes.ensure(len) && self.hosted.ensure(len)
+        if len <= self.hosted.count() { return true; }
+        // Several owners use the same slot as a slice index. Publish their
+        // new lengths together only after every fallible reservation succeeds.
+        if len > i32::MAX as usize + 1 || !self.work_areas.reserve(len)
+            || !self.loads.reserve(len) || !self.windows.reserve(len)
+            || !self.modes.reserve(len) || !self.hosted.reserve(len)
+        {
+            return false;
+        }
+        self.work_areas.ensure_with(len, |_| Rect::ZERO) && self.loads.ensure(len)
+            && self.windows.ensure(len) && self.modes.ensure(len) && self.hosted.ensure(len)
     }
     fn refresh_window_inventory(&mut self, app: &App2<'_>) {
         if !self.hosted.model.inventory.refresh(app) { return; }
@@ -502,6 +511,18 @@ impl<'a, 'input> Desktop<'a, 'input> {
             time.nanoseconds,
             self.input.last_input_ns,
         );
+        let controller = &self.hosted.model.windows;
+        let resizing = controller.pointer_window().filter(|&i| {
+            controller.dragged_window().is_none() && controller.windows()[i].kind() == Kind::App
+                && !self.outputs.active() && self.primary_admission == outputs::primary::Admission::Cpu
+        });
+        let owner = resizing.and_then(|i| controller.windows()[i].id());
+        if self.drag_pacing.producer_only(owner, time.nanoseconds, self.outputs.primary_interval_ns()) {
+            if let Some(i) = resizing {
+                self.hosted.refresh_frames(i..i + 1, session, &self.work_areas, &mut self.dirty, time.tick);
+                return;
+            }
+        }
         self.refresh_window_inventory(env.app);
         self.update_work_areas();
         unsafe {

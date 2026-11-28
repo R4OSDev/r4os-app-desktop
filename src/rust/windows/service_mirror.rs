@@ -35,6 +35,9 @@ pub enum Outcome {
     Unavailable,
 }
 impl Mirror {
+    pub fn reserve(&mut self, len: usize) -> bool {
+        self.updates.reserve(len) && self.mirrored.reserve(len)
+    }
     pub fn ensure(&mut self, len: usize) -> bool { self.updates.ensure(len) && self.mirrored.ensure(len) }
     pub fn reset(
         &mut self,

@@ -67,6 +67,9 @@ pub struct GeometryUpdates {
     deadlines: Slots<u64>,
 }
 impl GeometryUpdates {
+    pub fn reserve(&mut self, len: usize) -> bool {
+        self.pending.reserve(len) && self.deadlines.reserve(len)
+    }
     pub fn ensure(&mut self, len: usize) -> bool { self.pending.ensure(len) && self.deadlines.ensure(len) }
     pub fn reset(&mut self) { self.pending.fill(false); self.deadlines.fill(0); }
     pub fn queue(&mut self, index: usize, now: u64, interval: u64) {
