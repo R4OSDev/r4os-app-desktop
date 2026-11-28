@@ -325,6 +325,7 @@ fn frame_damage(
     use compositor::{Hosted, Interaction, Overlay, Shell};
     let controller = Controller::default();
     let clients = Clients::default();
+    let launches: [crate::hosted::runtime::ConsoleLaunch; 4] = core::array::from_fn(|_| Default::default());
     let consoles = core::array::from_fn::<_, 4, _>(|_| Snapshot::new().unwrap());
     let texts = core::array::from_fn::<_, 4, _>(|_| Surface::default());
     let config = Config::default();
@@ -343,9 +344,7 @@ fn frame_damage(
             clients: &clients,
             consoles: &consoles,
             texts: &texts,
-            console_title: b"",
-            console_path: b"",
-            console_args: b"",
+            launches: &launches,
             font: a::gui_font_builtin_id,
             terminal: None,
             blink: false,

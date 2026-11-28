@@ -70,7 +70,7 @@ pub fn chrome(
         } else {
             (s::TITLE_INACTIVE, s::TITLE_TEXT)
         };
-        let text = if win.kind() == Kind::Terminal && index == 0 && !console_title.is_empty() {
+        let text = if win.kind() == Kind::Terminal && !console_title.is_empty() {
             console_title
         } else {
             win.title().to_bytes()

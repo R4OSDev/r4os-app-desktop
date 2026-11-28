@@ -54,7 +54,7 @@ pub struct Snapshot {
     pub key: Key,
     pub effective_offset: u32,
     pub state: a::ConsoleState,
-    lines: [Line; LINE_MAX],
+    lines: Vec<Line>,
     line_count: usize,
     text: Vec<u8>,
     text_len: usize,
@@ -80,6 +80,10 @@ impl Snapshot {
         if self.raw.is_empty() {
             let text = buffer()?;
             let raw = buffer()?;
+            let mut lines = Vec::new();
+            lines.try_reserve_exact(LINE_MAX).map_err(|_| Error::OutOfMemory)?;
+            lines.resize(LINE_MAX, Line::default());
+            self.lines = lines;
             self.text = text;
             self.raw = raw;
         }
@@ -92,7 +96,7 @@ impl Snapshot {
             key: Key::default(),
             effective_offset: 0,
             state: a::ConsoleState::default(),
-            lines: [Line::default(); LINE_MAX],
+            lines: Vec::new(),
             line_count: 0,
             text: Vec::new(),
             text_len: 0,

@@ -79,6 +79,8 @@ fn check_scene_sequence(movement: bool) {
             );
         }
         let mut clients = Clients::default();
+        let mut launches: [crate::hosted::runtime::ConsoleLaunch; 4] = core::array::from_fn(|_| Default::default());
+        launches[0] = crate::hosted::runtime::ConsoleLaunch::new(b"Console title", b"C:\\APPS\\Term.R4X", b"/ARG").unwrap();
         let consoles = core::array::from_fn::<_, 4, _>(|_| Snapshot::new().unwrap());
         let texts = core::array::from_fn::<_, 4, _>(|_| Surface::default());
         let mut items = Items::new().unwrap();
@@ -164,9 +166,7 @@ fn check_scene_sequence(movement: bool) {
                 clients: &clients,
                 consoles: &consoles,
                 texts: &texts,
-                console_title: b"Console title",
-                console_path: b"C:\\APPS\\Term.R4X",
-                console_args: b"/ARG",
+                launches: &launches,
                 font: a::gui_font_builtin_id,
                 terminal: (case == 6).then_some(0),
                 blink: true,

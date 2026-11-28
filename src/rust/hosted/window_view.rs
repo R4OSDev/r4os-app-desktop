@@ -75,7 +75,7 @@ pub unsafe fn paint(
                 ] {
                     ui.text(client.x + 10, client.y + dy, label, state.fg, state.bg)?;
                 }
-                if index == 0 {
+                if !console.path.is_empty() {
                     ui.text(
                         client.x + 10,
                         client.y + 22,

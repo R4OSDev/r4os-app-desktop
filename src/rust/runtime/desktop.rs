@@ -1590,23 +1590,11 @@ impl<'a, 'input> Desktop<'a, 'input> {
         time: Time,
     ) {
         self.input.last_event_tick = time.tick;
-        if value == key::R4SdkGuiKey_ctrl_c as u32
-            && !self.shell.blocked()
-            && self.hosted.active_console().is_some()
-        {
-            for i in 0..self.hosted.count() {
-                if self.hosted.model.windows.windows()[i].kind() == Kind::Terminal {
-                    self.hosted.close_window(
-                        i,
-                        programs,
-                        session,
-                        env.app,
-                        time.tick,
-                        &mut self.dirty,
-                    );
-                }
+        if value == key::R4SdkGuiKey_ctrl_c as u32 && !self.shell.blocked() {
+            if let Some(index) = self.hosted.active_console() {
+                self.hosted.close_window(index, programs, session, env.app, time.tick, &mut self.dirty);
+                return;
             }
-            return;
         }
         // The original terminal mode consumes every key even while its
         // console is still starting. A temporarily missing client must not

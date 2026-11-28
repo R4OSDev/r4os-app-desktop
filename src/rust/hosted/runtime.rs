@@ -16,7 +16,6 @@ use crate::{
         compositor,
         geometry::{Dirty, Rect},
     },
-    shell::configuration::bytes_z,
     windows::{
         controller::{Changes, DisplayBounds},
         service_mirror::Mirror,
@@ -40,10 +39,25 @@ pub struct Scroll {
     pub follow_tail: bool,
     pub clear_count: u32,
 }
+#[derive(Default)]
 pub struct ConsoleLaunch {
-    title: [u8; 32],
-    path: [u8; 160],
-    args: [u8; 128],
+    bytes: Vec<u8>,
+    title_end: usize,
+    path_end: usize,
+}
+impl ConsoleLaunch {
+    pub(crate) fn new(title: &[u8], path: &[u8], args: &[u8]) -> Option<Self> {
+        let path_end = title.len().checked_add(path.len())?;
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(path_end.checked_add(args.len())?).ok()?;
+        bytes.extend_from_slice(title);
+        bytes.extend_from_slice(path);
+        bytes.extend_from_slice(args);
+        Some(Self { bytes, title_end: title.len(), path_end })
+    }
+    pub(crate) fn title(&self) -> &[u8] { &self.bytes[..self.title_end] }
+    pub(crate) fn path(&self) -> &[u8] { &self.bytes[self.title_end..self.path_end] }
+    pub(crate) fn args(&self) -> &[u8] { &self.bytes[self.path_end..] }
 }
 fn copy(out: &mut [u8], value: &[u8]) -> bool {
     if value.len() >= out.len() || value.contains(&0) {
@@ -52,24 +66,6 @@ fn copy(out: &mut [u8], value: &[u8]) -> bool {
     out.fill(0);
     out[..value.len()].copy_from_slice(value);
     true
-}
-impl Default for ConsoleLaunch {
-    fn default() -> Self {
-        let mut v = Self {
-            title: [0; 32],
-            path: [0; 160],
-            args: [0; 128],
-        };
-        v.set(b"Terminal", TERMINAL, DESKTOP_ARGS);
-        v
-    }
-}
-impl ConsoleLaunch {
-    fn set(&mut self, title: &[u8], path: &[u8], args: &[u8]) {
-        copy(&mut self.title, title);
-        copy(&mut self.path, path);
-        copy(&mut self.args, args);
-    }
 }
 #[derive(Debug)]
 pub enum OpenError {
@@ -101,7 +97,7 @@ pub struct State {
     reader: Reader,
     pub scroll: Slots<Scroll>,
     mode_owner: Option<(usize, crate::windows::window::WindowId)>,
-    pub console: ConsoleLaunch,
+    launches: Slots<ConsoleLaunch>,
     pub mirror: Mirror,
     pub bounds: DisplayBounds,
     reset: Option<crate::windows::service_mirror::ResetAcknowledged>,
@@ -118,7 +114,7 @@ impl State {
             reader: Reader::new()?,
             scroll: Slots::default(),
             mode_owner: None,
-            console: ConsoleLaunch::default(),
+            launches: Slots::default(),
             mirror: Mirror::default(),
             bounds: DisplayBounds::new(Rect::new(0, 0, 1280, 720), 1280, 720),
             reset: None,
@@ -134,7 +130,7 @@ impl State {
     pub fn ensure(&mut self, len: usize) -> bool {
         len <= i32::MAX as usize + 1 && self.consoles.ensure_with(len, |_| Snapshot::empty())
             && self.texts.ensure(len) && self.pending.ensure(len) && self.scroll.ensure(len)
-            && self.mirror.ensure(len) && self.model.ensure(len)
+            && self.launches.ensure(len) && self.mirror.ensure(len) && self.model.ensure(len)
     }
     pub(crate) fn choose_slot(&self, primary: bool) -> usize {
         if primary && self.model.free(0) { return 0; }
@@ -147,9 +143,7 @@ impl State {
             clients: &self.model.clients,
             consoles: &self.consoles,
             texts: &self.texts,
-            console_title: bytes_z(&self.console.title),
-            console_path: bytes_z(&self.console.path),
-            console_args: bytes_z(&self.console.args),
+            launches: &self.launches,
             font,
             terminal: self.terminal_index(),
             blink,
@@ -237,7 +231,7 @@ impl State {
                 index == self.model.windows.active(),
                 self.terminal_index() == Some(index),
                 client.launch_path(),
-                bytes_z(&self.console.path),
+                self.launches[index].path(),
                 tick,
                 retry,
             ) {
@@ -261,7 +255,7 @@ impl State {
                     true,
                     self.terminal_index() == Some(index),
                     self.model.clients.slots()[index].launch_path(),
-                    bytes_z(&self.console.path),
+                    self.launches[index].path(),
                     tick,
                     retry,
                 ) {
@@ -294,7 +288,7 @@ impl State {
                 index == self.model.windows.active(),
                 self.terminal_index() == Some(index),
                 self.model.clients.slots()[index].launch_path(),
-                bytes_z(&self.console.path),
+                self.launches[index].path(),
                 tick,
                 u64::from(hz) * 2
             ),
@@ -360,6 +354,7 @@ impl State {
             if report.retired.contains(i) {
                 self.texts[i].clear();
                 self.consoles[i] = Snapshot::empty();
+                self.launches[i] = ConsoleLaunch::default();
                 self.scroll[i] = Scroll::default();
             }
         }
@@ -577,10 +572,19 @@ impl State {
             return Err(Failure::Arguments);
         }
         let title = CStr::from_bytes_until_nul(&title_z).map_err(|_| Failure::Arguments)?;
-        if console && self.consoles[index].prepare().is_err() {
-            self.discard_loaded(handle);
-            return Err(Failure::Memory);
-        }
+        let metadata = if console {
+            let Some(metadata) = ConsoleLaunch::new(title.to_bytes(), path, args) else {
+                self.discard_loaded(handle);
+                return Err(Failure::Memory);
+            };
+            if self.consoles[index].prepare().is_err() {
+                self.discard_loaded(handle);
+                return Err(Failure::Memory);
+            }
+            Some(metadata)
+        } else {
+            None
+        };
         let win = self.model.windows.window_mut(index).unwrap();
         if !win.starting() && !win.begin_launch(title, None) {
             self.discard_loaded(handle);
@@ -618,8 +622,8 @@ impl State {
             };
             self.changes(&change, session, app, tick, dirty);
         }
-        if console && index == 0 {
-            self.console.set(title.to_bytes(), path, args);
+        if let Some(metadata) = metadata {
+            self.launches[index] = metadata;
         }
         self.scroll[index] = Scroll {
             owner: handle,
