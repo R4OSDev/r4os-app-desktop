@@ -21,10 +21,11 @@ struct Row {
     flags: u32,
 }
 pub struct Snapshot {
+    pub revision: u64,
     service: a::ProgramProcessHandle,
     desktop: a::ProgramProcessHandle,
     rows: [Row; CAPACITY],
-    count: usize,
+    pub count: usize,
 }
 fn valid(h: a::ProgramProcessHandle) -> bool {
     h.instance_id != 0 && h.generation != 0 && h.reserved == 0
@@ -42,6 +43,7 @@ impl Snapshot {
         }
         let count = u32::read(&bytes[12..]) as usize;
         let mut value = Self {
+            revision: u64::read(&bytes[40..]),
             service: a::ProgramProcessHandle {
                 instance_id: u32::read(&bytes[8..]),
                 generation: u64::read(&bytes[16..]),
@@ -113,5 +115,16 @@ impl Snapshot {
                 revision: row.revision,
                 flags: row.flags,
             })
+    }
+}
+
+/// Additional pages are needed only when at least sixteen surfaces exist.
+pub struct Catalogue {
+    pub first: Snapshot,
+    pub rest: alloc::vec::Vec<Snapshot>,
+}
+impl Catalogue {
+    pub fn marker(&self, surface: a::WindowGraphicsSurface) -> Option<Marker> {
+        self.first.marker(surface).or_else(|| self.rest.iter().find_map(|page| page.marker(surface)))
     }
 }

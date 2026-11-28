@@ -36,6 +36,10 @@ pub struct Failure {
     pub work_ticket: u64,
     pub invalidated: bool,
 }
+pub struct WindowList {
+    pub status: a::WindowServiceStatus,
+    pub records: Vec<a::WindowServiceRecord>,
+}
 pub struct Host<'a> {
     services: &'a Services<'a>,
     resources: &'a Resources<'a>,
@@ -50,7 +54,7 @@ pub struct Host<'a> {
     work: Option<diagnostic::Work>,
     launch: Option<launch::Message>,
     link: Option<a::DesktopLinkReply>,
-    images: Option<images::Snapshot>,
+    images: Option<images::Catalogue>,
     images_activity: u64,
     failures: [Option<Failure>; 4],
     failure_count: u64,
@@ -376,7 +380,54 @@ impl<'a> Host<'a> {
         }
         Ok(response)
     }
-    pub fn window_snapshot(&mut self) -> Result<a::WindowServiceSnapshot> {
+    pub fn window_snapshot(&mut self) -> Result<WindowList> {
+        // WINSVC window_list_v1. The header is followed by the established records.
+        const OP: u16 = 1539;
+        const CAPACITY: usize = 8;
+        const HEADER: usize = 40;
+        const SIZE: usize = HEADER + a::WindowServiceStatus::SIZE + CAPACITY * a::WindowServiceRecord::SIZE;
+        let mut records = Vec::new();
+        for _ in 0..3 {
+            records.clear();
+            self.request.resize(40, 0);
+            self.request.fill(0);
+            self.request[..4].copy_from_slice(&1u32.to_le_bytes());
+            self.request[4..8].copy_from_slice(&40u32.to_le_bytes());
+            self.request[32..36].copy_from_slice(&(CAPACITY as u32).to_le_bytes());
+            loop {
+                match self.call(OP, SIZE) {
+                    Err(Error::Raw(a::service_api_result_bad_op)) => return self.legacy_window_snapshot(),
+                    other => other?,
+                }
+                let b = &self.response;
+                if u32::read(b) != 1 || u32::read(&b[4..]) as usize != SIZE { return Err(Error::InvalidProvider); }
+                if i32::read(&b[28..]) == 1 { break; }
+                let service = u32::read(&b[24..]);
+                let revision = u64::read(&b[8..]);
+                let generation = u64::read(&b[16..]);
+                let cursor = u32::read(&self.request[28..]);
+                if i32::read(&b[28..]) != 0 || service == 0 || generation == 0 || revision == 0 ||
+                    (cursor != 0 && self.request[8..28] != b[8..28]) { return Err(Error::InvalidProvider); }
+                let next = u32::read(&b[32..]);
+                let count = u32::read(&b[36..]) as usize;
+                let status = a::WindowServiceStatus::read(&b[HEADER..]);
+                if count > CAPACITY || status.magic != a::window_service_status_magic || status.version != 1 ||
+                    records.len() + count > status.window_count as usize { return Err(Error::InvalidProvider); }
+                records.try_reserve(count).map_err(|_| Error::OutOfMemory)?;
+                let rows = &b[HEADER + a::WindowServiceStatus::SIZE..];
+                records.extend(rows.chunks_exact(a::WindowServiceRecord::SIZE).take(count).map(a::WindowServiceRecord::read));
+                if next == 0 {
+                    if records.len() != status.window_count as usize { return Err(Error::InvalidProvider); }
+                    return Ok(WindowList { status, records });
+                }
+                if next <= cursor || count == 0 { return Err(Error::InvalidProvider); }
+                self.request[8..28].copy_from_slice(&b[8..28]);
+                self.request[28..32].copy_from_slice(&next.to_le_bytes());
+            }
+        }
+        Err(Error::InvalidProvider)
+    }
+    fn legacy_window_snapshot(&mut self) -> Result<WindowList> {
         self.request.clear();
         self.call(
             a::window_service_op_snapshot,
@@ -394,7 +445,11 @@ impl<'a> Host<'a> {
             self.fail();
             return Err(Error::InvalidProvider);
         }
-        Ok(value)
+        let mut records = Vec::new();
+        let count = value.status.window_count as usize;
+        records.try_reserve_exact(count).map_err(|_| Error::OutOfMemory)?;
+        records.extend_from_slice(&value.records[..count]);
+        Ok(WindowList { status: value.status, records })
     }
     pub fn graphics_publish(
         &mut self,
@@ -429,7 +484,27 @@ impl<'a> Host<'a> {
             self.fail();
             return Err(Error::InvalidProvider);
         };
-        self.images = Some(snapshot);
+        let mut count = snapshot.count;
+        let mut catalogue = images::Catalogue { first: snapshot, rest: Vec::new() };
+        let mut offset = 0u32;
+        while count == images::CAPACITY {
+            offset = offset.checked_add(count as u32).ok_or(Error::InvalidProvider)?;
+            self.request.resize(32, 0);
+            self.request[16..20].copy_from_slice(&offset.to_le_bytes());
+            self.request[24..32].copy_from_slice(&catalogue.first.revision.to_le_bytes());
+            self.call(images::OPERATION, images::SIZE)?;
+            let page = images::Snapshot::decode(&self.response, self.owner, service).ok_or(Error::InvalidProvider)?;
+            if page.revision != catalogue.first.revision {
+                // Image activity will retry the complete catalogue on the next pass.
+                return Ok(());
+            }
+            count = page.count;
+            if count != 0 {
+                catalogue.rest.try_reserve(1).map_err(|_| Error::OutOfMemory)?;
+                catalogue.rest.push(page);
+            }
+        }
+        self.images = Some(catalogue);
         self.images_activity = activity;
         Ok(())
     }
@@ -538,6 +613,9 @@ impl<'a> Host<'a> {
                 (Err(error.into()), "sdk-error", raw)
             }
         };
+        if operation == 1539 && result == Err(Error::Raw(a::service_api_result_bad_op)) {
+            return result;
+        }
         if result.is_err() {
             // These copied mailbox operations are safe to poll again. A
             // timeout is not a provider-generation or host-claim receipt.

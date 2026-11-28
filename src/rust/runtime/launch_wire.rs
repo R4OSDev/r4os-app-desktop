@@ -110,7 +110,7 @@ pub fn decode(b: &[u8]) -> Option<Message> {
         args: b[272..400].try_into().ok()?,
         title: b[400..448].try_into().ok()?,
     };
-    if m.phase > 5 || m.code > 14 || m.flags & !15 != 0 || m.policy > 2 || m.window > 4 {
+    if m.phase > 5 || m.code > 14 || m.flags & !15 != 0 || m.policy > 2 || m.window > i32::MAX as u32 + 1 {
         return None;
     }
     for field in [&m.path[..], &m.args[..], &m.title[..]] {
