@@ -263,26 +263,11 @@ fn layer_with_background<F: Fonts>(
     }
     .map(|_| ())
 }
-fn contains(outer: Rect, inner: Rect) -> bool {
-    outer.x <= inner.x
-        && outer.y <= inner.y
-        && outer.right() >= inner.right()
-        && outer.bottom() >= inner.bottom()
-}
-fn covered_in_stack(windows: &[Window], index: usize, stack: impl Iterator<Item=usize>, damage: Rect) -> bool {
-    let Some(win) = windows.get(index) else { return false; };
-    if !win.visible() || win.minimized() { return false; }
-    let Some(area) = intersect(win.frame_surface().rect, damage) else { return false; };
-    stack.take_while(|&i| i != index).any(|i| {
-        let above = &windows[i];
-        above.visible() && !above.minimized() && contains(above.frame_surface().rect, area)
-    })
-}
 #[cfg(test)]
 fn covered_by_higher(windows: &[Window], index: usize, active: usize, damage: Rect) -> bool {
     let stack = (0..windows.len()).filter(|&i| i != active)
         .chain(core::iter::once(active).filter(|&i| i < windows.len())).rev();
-    covered_in_stack(windows, index, stack, damage)
+    crate::windows::controller::covered_in_stack(windows, index, stack, damage)
 }
 fn menu_bounds(scene: &Scene<'_>) -> Rect {
     let shell = &scene.shell;
@@ -537,7 +522,7 @@ pub(crate) unsafe fn draw(
                 if !window.visible()
                     || window.minimized()
                     || !d.intersects(bounds)
-                    || covered_in_stack(windows, i, hosted.windows.stack().rev(), d)
+                    || hosted.windows.covered(i, d)
                 {
                     continue;
                 }

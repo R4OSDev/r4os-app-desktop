@@ -102,6 +102,26 @@ impl Default for Controller {
         }
     }
 }
+/// A window is opaque over its frame. Ignore hidden and minimized entries of
+/// the same top-to-bottom stack used by input routing and composition.
+pub(crate) fn covered_in_stack(
+    windows: &[Window],
+    index: usize,
+    stack: impl Iterator<Item = usize>,
+    damage: Rect,
+) -> bool {
+    let Some(window) = windows.get(index) else { return false };
+    if !window.visible() || window.minimized() { return false; }
+    let Some(area) = crate::render::scene::intersect(window.frame_surface().rect, damage) else {
+        return false;
+    };
+    stack.take_while(|&other| other != index).any(|other| {
+        let above = &windows[other];
+        let frame = above.frame_surface().rect;
+        above.visible() && !above.minimized() && frame.x <= area.x && frame.y <= area.y
+            && frame.right() >= area.right() && frame.bottom() >= area.bottom()
+    })
+}
 impl Controller {
     fn empty_window(i: usize) -> Window {
         let (kind, rect) = match i {
@@ -124,6 +144,9 @@ impl Controller {
             !self.windows.ensure_with(len, Self::empty_window) { return false; }
         self.order.extend(self.order.len()..len);
         true
+    }
+    pub fn covered(&self, index: usize, damage: Rect) -> bool {
+        covered_in_stack(&self.windows, index, self.stack().rev(), damage)
     }
     /// Bottom to top. Inactive windows keep their relative order.
     pub fn stack(&self) -> impl DoubleEndedIterator<Item=usize> + '_ {

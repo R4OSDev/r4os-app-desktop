@@ -360,7 +360,13 @@ impl State {
         }
         let frames = self.model.refresh_frames(app, session, areas, dirty, tick);
         let mut changed = report.changed || frames.changed;
+        if frames.metadata.any() {
+            dirty.invalidate(self.bounds.taskbar);
+        }
         for i in 0..self.count() {
+            if frames.metadata.contains(i) {
+                self.mirror.queue_geometry(i, tick, 1);
+            }
             let win = &self.model.windows.windows()[i];
             let handle = self.model.clients.slots()[i].handle();
             let _ = self.pending[i].bind(handle);
@@ -443,7 +449,9 @@ impl State {
                 win.client_surface().rect
             };
             if let Some(cursor) = self.consoles[i].cursor_damage(rect) {
-                dirty.invalidate(cursor);
+                if self.terminal_index() == Some(i) || !self.model.windows.covered(i, cursor) {
+                    dirty.invalidate(cursor);
+                }
             }
         }
     }

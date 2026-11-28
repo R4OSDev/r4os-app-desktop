@@ -100,8 +100,6 @@ impl Mirror {
         if !self.gate.available() || index >= self.mirrored.len() {
             return Outcome::Skipped;
         }
-        // Lifecycle publication supersedes the queued complete geometry.
-        let _ = self.updates.take(index, now, true);
         if operation != a::window_service_op_remove && window.instance_id() == 0 {
             return Outcome::Skipped;
         }
@@ -129,6 +127,11 @@ impl Mirror {
                     self.mirrored[index] = window.id().map(|id| (id, window.instance_id()));
                 } else if operation == a::window_service_op_remove {
                     self.mirrored[index] = None;
+                }
+                // A focus acknowledgement only confirms the selected owner.
+                // A queued title or geometry change still needs its own update.
+                if matches!(operation, a::window_service_op_register | a::window_service_op_update | a::window_service_op_remove) {
+                    let _ = self.updates.take(index, now, true);
                 }
                 self.accept(&result);
                 Outcome::Acknowledged
