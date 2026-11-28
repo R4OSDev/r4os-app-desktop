@@ -273,6 +273,7 @@ impl Router {
                             x: mouse.x.clamp(0, (width - 150).max(0)),
                             y: mouse.y.clamp(0, (height - 108).max(0)),
                             index,
+                            owner: hosted.model.windows.windows()[index].id(),
                         });
                     }
                     shell_damage(shell, dirty, width, height);
@@ -292,9 +293,12 @@ impl Router {
             }
             if mouse.buttons & 1 != 0 {
                 if previous & 1 == 0 {
+                    let owner = hosted.model.windows.target_owner(target);
                     input.double_click = input.down_target == target
+                        && input.down_window == owner
                         && tick.saturating_sub(input.down_tick) <= u64::from(hz).div_ceil(4);
                     input.down_target = target;
+                    input.down_window = owner;
                     input.down_tick = tick;
                     input.pressed = target;
                     input.tray_pressed = identity;
@@ -482,6 +486,9 @@ impl Router {
                     };
                 }
                 if let Some(i) = Controller::index_for_target(pressed) {
+                    if input.down_window.is_none() || hosted.model.windows.target_owner(pressed) != input.down_window {
+                        return Action::None;
+                    }
                     delivered = hosted.gui_mouse(
                         app,
                         session,

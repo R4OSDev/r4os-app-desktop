@@ -188,6 +188,7 @@ fn hover_damage_tracks_chrome_taskbar_and_open_system_menu() {
         }
         shell.system_menu = Some(SystemMenu {
             index: 2,
+            owner: hosted.model.windows.windows()[2].id(),
             x: 10,
             y: 40,
         });
@@ -685,5 +686,33 @@ fn hovering_a_menu_parent_damages_its_new_popup_on_the_same_event() {
         );
         assert!(shell.menu_control.view().submenu_open);
         assert!(dirty.regions().iter().any(|r| r.contains(popup.right() - 2, popup.y + 2)));
+    });
+}
+
+#[test]
+fn release_after_slot_reuse_cannot_close_the_replacement() {
+    with_router(|app, session, shell, hosted, outputs| {
+        let mut router = Router::default();
+        let mut input = State::default();
+        let mut dirty = Dirty::default();
+        let registry = crate::shell::tray::Registry::new().unwrap();
+        let target = Controller::close_target(2);
+        let win = hosted.model.windows.window_mut(2).unwrap();
+        win.begin_launch(c"Starting", None);
+        let initial = win.id().unwrap();
+        win.bind_app(12, c"First");
+        assert_eq!(win.id(), Some(initial));
+        router.pointer(&mut input, shell, hosted, outputs, app, session, &mut dirty,
+            target, Identity::default(), &registry, sample(200, 42, 1, 0), false, false,
+            1280, 720, 100, 1000);
+        let win = hosted.model.windows.window_mut(2).unwrap();
+        win.close();
+        win.bind_app(12, c"Replacement");
+        assert_ne!(win.id(), Some(initial));
+        let release = router.pointer(&mut input, shell, hosted, outputs, app, session, &mut dirty,
+            target, Identity::default(), &registry, sample(200, 42, 0, 0), false, false,
+            1280, 720, 101, 1000);
+        assert!(matches!(release.primary, Action::None));
+        assert!(!release.delivered);
     });
 }

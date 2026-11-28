@@ -1,7 +1,20 @@
 //! Window geometry, chrome and display state. Process lifetime remains with
 //! the hosted-client owner; this display ID never substitutes for its handle.
 use crate::render::geometry::{self, Rect, Surface, SurfaceKind};
-use core::ffi::CStr;
+use core::{ffi::CStr, num::NonZeroU64, sync::atomic::{AtomicU64, Ordering}};
+
+/// A desktop-local lifetime starts before the loader has a process handle.
+/// Zero remains invalid and an exhausted namespace never wraps into an old ID.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WindowId(NonZeroU64);
+
+impl WindowId {
+    fn allocate() -> Option<Self> {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+            .ok().and_then(NonZeroU64::new).map(Self)
+    }
+}
 
 pub const DEFAULT_MIN_W: i32 = 180;
 pub const DEFAULT_MIN_H: i32 = 96;
@@ -66,6 +79,7 @@ struct SlotPlacement {
 }
 #[derive(Clone, Debug)]
 pub struct Window {
+    id: Option<WindowId>,
     kind: Kind,
     starting: bool,
     current: Rect,
@@ -88,6 +102,7 @@ pub struct Window {
 impl Window {
     pub fn new(kind: Kind, rect: Rect) -> Self {
         Self {
+            id: WindowId::allocate(),
             title_appearance: None,
             kind,
             starting: false,
@@ -107,6 +122,9 @@ impl Window {
             min_frame_h: DEFAULT_MIN_H,
             title: [0; TITLE_MAX + 1],
         }
+    }
+    pub fn id(&self) -> Option<WindowId> {
+        self.id
     }
     pub fn kind(&self) -> Kind {
         self.kind
@@ -230,6 +248,7 @@ impl Window {
         self.minimized = true;
     }
     pub fn close(&mut self) {
+        self.id = None;
         self.starting = false;
         self.leave_fullscreen();
         if let Some(slot) = self.slot_placement.take() {
@@ -318,6 +337,10 @@ impl Window {
         self.bind(Kind::Terminal, id, title);
     }
     fn bind(&mut self, kind: Kind, id: u32, title: &CStr) {
+        // A successful asynchronous start adopts the placeholder's lifetime.
+        if !self.starting || id == 0 {
+            self.id = WindowId::allocate();
+        }
         self.leave_fullscreen();
         self.kind = kind;
         self.starting = false;
@@ -330,6 +353,7 @@ impl Window {
         self.close_requested_tick = 0;
     }
     pub fn unbind_instance(&mut self) {
+        self.id = None;
         self.title_appearance = None;
         self.starting = false;
         self.leave_fullscreen();

@@ -145,6 +145,9 @@ impl Default for Controller {
     }
 }
 impl Controller {
+    pub fn target_owner(&self, target: Target) -> Option<window::WindowId> {
+        self.windows.get(Self::index_for_target(target)?).and_then(Window::id)
+    }
     pub fn windows(&self) -> &[Window; SLOT_COUNT] {
         &self.windows
     }

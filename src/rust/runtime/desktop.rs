@@ -508,6 +508,13 @@ impl<'a, 'input> Desktop<'a, 'input> {
                 self.shell.config.terminal_codepage,
             );
         }
+        if let Some(menu) = self.shell.system_menu {
+            let owner = self.hosted.model.windows.windows().get(menu.index).and_then(|w| w.id());
+            if owner.is_none() || menu.owner != owner {
+                self.shell.system_menu = None;
+                self.dirty.invalidate(Rect::new(menu.x, menu.y, 150, 108));
+            }
+        }
         if let Some(request) =
             crate::hosted::launch_request::take(&self.hosted, session, time.nanoseconds)
         {

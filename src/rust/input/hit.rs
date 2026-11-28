@@ -21,6 +21,9 @@ pub fn target(scene: &Scene<'_>, x: i32, y: i32) -> Target {
     let shell = &scene.shell;
     let windows = scene.hosted.windows;
     if let Some(menu) = input.system {
+        if menu.owner.is_none() || windows.windows().get(menu.index).and_then(|w| w.id()) != menu.owner {
+            return Target::StartMenuBackdrop;
+        }
         let inside = Rect::new(menu.x, menu.y, 150, 108).contains(x, y);
         if inside {
             for (top, target) in [

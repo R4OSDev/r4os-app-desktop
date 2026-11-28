@@ -226,15 +226,11 @@ impl<'input> State<'input> {
         for index in 0..4 {
             let win = &self.model.windows.windows()[index];
             let client = &self.model.clients.slots()[index];
-            // Preserve the current browser's local authoritative host path.
-            if filename(client.launch_path()).eq_ignore_ascii_case(b"KLICKIFAX.R4X") {
-                continue;
-            }
-            let operation = if win.instance_id() == 0 {
-                if !self.mirror.mirrored(index) {
-                    continue;
-                }
+            let operation = if self.mirror.mirrored(index) && !self.mirror.matches(index, win) {
+                // Retire the acknowledged owner, even when a new loader has already used the cell.
                 a::window_service_op_remove
+            } else if win.instance_id() == 0 || filename(client.launch_path()).eq_ignore_ascii_case(b"KLICKIFAX.R4X") {
+                continue;
             } else if !self.mirror.mirrored(index) {
                 a::window_service_op_register
             } else if self.mirror.geometry_due(index, tick, false) {

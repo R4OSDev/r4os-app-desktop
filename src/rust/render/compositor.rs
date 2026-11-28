@@ -52,6 +52,7 @@ impl Wallpaper<'_> {
 }
 #[derive(Clone, Copy)]
 pub struct SystemMenu {
+    pub owner: Option<crate::windows::window::WindowId>,
     pub x: i32,
     pub y: i32,
     pub index: usize,

@@ -56,6 +56,7 @@ pub struct State {
     pub last_input_ns: u64,
     pub down_tick: u64,
     pub down_target: Target,
+    pub down_window: Option<crate::windows::window::WindowId>,
     pub double_click: bool,
     pub last_event_tick: u64,
     pub stats: Stats,

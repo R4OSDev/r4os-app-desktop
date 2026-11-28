@@ -2,7 +2,7 @@
 //! reset is an explicit token; graphics retirement remains with its owner.
 use super::{
     service_gate::{Gate, GeometryUpdates},
-    window::{Kind, Window},
+    window::{Kind, Window, WindowId},
 };
 use crate::runtime::service::Host;
 use r4os_contract as a;
@@ -10,7 +10,7 @@ use r4os_contract as a;
 pub struct Mirror {
     pub gate: Gate,
     updates: GeometryUpdates,
-    mirrored: [bool; 4],
+    mirrored: [Option<(WindowId, u32)>; 4],
     pub window_count: u32,
     pub focused_window: u32,
     pub focused_instance: u32,
@@ -40,7 +40,7 @@ impl Mirror {
         now: u64,
         retry: u64,
     ) -> Option<ResetAcknowledged> {
-        self.mirrored = [false; 4];
+        self.mirrored = [None; 4];
         self.updates = GeometryUpdates::default();
         if !host.claimed() && host.initialize().is_err() {
             self.gate.mark_unavailable(now, retry);
@@ -61,18 +61,21 @@ impl Mirror {
         })
     }
     pub fn unavailable(&mut self, now: u64, retry: u64) {
-        self.mirrored = [false; 4];
+        self.mirrored = [None; 4];
         self.updates = GeometryUpdates::default();
         self.gate.mark_unavailable(now, retry);
     }
     pub fn mirrored(&self, index: usize) -> bool {
-        self.mirrored.get(index).copied().unwrap_or(false)
+        self.mirrored.get(index).is_some_and(Option::is_some)
+    }
+    pub fn matches(&self, index: usize, window: &Window) -> bool {
+        window.id().is_some_and(|id| self.mirrored.get(index) == Some(&Some((id, window.instance_id()))))
     }
     pub fn geometry_due(&mut self, index: usize, now: u64, force: bool) -> bool {
         index < 4 && self.updates.take(index, now, force)
     }
     pub fn queue_geometry(&mut self, index: usize, now: u64, interval: u64) {
-        if index < 4 && self.gate.available() && self.mirrored[index] {
+        if index < 4 && self.gate.available() && self.mirrored(index) {
             self.updates.queue(index, now, interval);
         }
     }
@@ -100,10 +103,15 @@ impl Mirror {
         if operation != a::window_service_op_remove && window.instance_id() == 0 {
             return Outcome::Skipped;
         }
-        if operation != a::window_service_op_register && !self.mirrored[index] {
+        if operation != a::window_service_op_register && operation != a::window_service_op_remove
+            && !self.matches(index, window) {
             return Outcome::Skipped;
         }
         let mut record = record(window, index, active, terminal_mode, path, console_path);
+        if operation == a::window_service_op_remove {
+            let Some((_, instance)) = self.mirrored[index] else { return Outcome::Skipped; };
+            record.instance_id = instance;
+        }
         if operation == a::window_service_op_focus {
             record.flags |= a::window_service_flag_focused;
         }
@@ -116,9 +124,9 @@ impl Mirror {
         match host.window_record(operation, &record) {
             Ok(result) => {
                 if operation == a::window_service_op_register {
-                    self.mirrored[index] = true;
+                    self.mirrored[index] = window.id().map(|id| (id, window.instance_id()));
                 } else if operation == a::window_service_op_remove {
-                    self.mirrored[index] = false;
+                    self.mirrored[index] = None;
                 }
                 self.accept(&result);
                 Outcome::Acknowledged
