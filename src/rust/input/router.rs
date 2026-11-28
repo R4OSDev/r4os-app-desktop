@@ -6,12 +6,13 @@ use crate::{
     outputs::manager::Manager,
     render::{
         compositor::SystemMenu,
-        geometry::{Dirty, Rect},
+        geometry::{work_area, Dirty, Rect},
         output_geometry::{self, topology::Point},
     },
     shell::{
         controller::{self, Action},
         desktop_items,
+        desktop_view::item_rect,
         state::State as Shell,
         style as s,
         tray::Identity,
@@ -116,9 +117,6 @@ pub fn shell_damage(shell: &Shell<'_>, dirty: &mut Dirty, width: i32, height: i3
         ));
     }
 }
-fn item_rect(item: &desktop_items::Item) -> Rect {
-    Rect::new(item.x, item.y, desktop_items::ICON_W, desktop_items::ICON_H)
-}
 fn target_damage(
     target: Target,
     hosted: &Hosted<'_>,
@@ -155,6 +153,16 @@ fn target_damage(
     }
 }
 impl Router {
+    pub fn cancel_item_drag(&mut self, input: &mut State, shell: &mut Shell<'_>) {
+        if let Some(drag) = self.item.take() {
+            if let Some(item) = shell.folder.items.get_mut(drag.index) {
+                (item.x, item.y) = (drag.start.x, drag.start.y);
+            }
+            input.pressed = Target::None;
+            shell.item_drag = None;
+        }
+    }
+
     pub fn pointer(
         &mut self,
         input: &mut State,
@@ -343,9 +351,12 @@ impl Router {
                 } else if let Some(mut drag) = self.item {
                     let dx = mouse.x.saturating_sub(drag.mouse.x);
                     let dy = mouse.y.saturating_sub(drag.mouse.y);
+                    let was_active = drag.active;
                     drag.active |= dx.unsigned_abs() >= 4 || dy.unsigned_abs() >= 4;
                     if drag.active {
-                        if let Some(item) = shell.folder.items.get_mut(drag.index) {
+                        let items = &mut shell.folder.items;
+                        let previous = items.snap_preview(drag.index, width, height, s::TASKBAR_H);
+                        if let Some(item) = items.get_mut(drag.index) {
                             dirty.invalidate(item_rect(item));
                             item.x = drag
                                 .start
@@ -359,6 +370,19 @@ impl Router {
                                 .clamp(0, (height - s::TASKBAR_H - desktop_items::ICON_H).max(0));
                             dirty.invalidate(item_rect(item));
                             shell.item_drag = Some(drag.index);
+                            if was_active {
+                                let current =
+                                    items.snap_preview(drag.index, width, height, s::TASKBAR_H);
+                                if current != previous {
+                                    let grid =
+                                        desktop_items::Grid::new(width, height, s::TASKBAR_H);
+                                    for p in previous.into_iter().chain(current) {
+                                        dirty.invalidate(grid.cell_bounds(p));
+                                    }
+                                }
+                            } else {
+                                dirty.invalidate(work_area(width, height, s::TASKBAR_H));
+                            }
                         }
                     }
                     self.item = Some(drag);
@@ -417,9 +441,7 @@ impl Router {
                             .items
                             .snap(drag.index, width, height, s::TASKBAR_H);
                         shell.item_drag = None;
-                        if let Some(item) = shell.folder.items.entries().get(drag.index) {
-                            dirty.invalidate(item_rect(item));
-                        }
+                        dirty.invalidate(work_area(width, height, s::TASKBAR_H));
                         return Action::LayoutChanged;
                     }
                 }

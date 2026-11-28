@@ -380,7 +380,10 @@ impl<'a, 'input> Desktop<'a, 'input> {
             .and_then(|i| self.outputs.layout.outputs()[i].view.logical().ok())
             .map(|r| (r.w as i32, r.h as i32))
             .or_else(|| Display(env.graphics).size());
-        if let Some((w, h)) = dimensions {
+        if let Some((w, h)) = dimensions.filter(|size| *size != (self.width, self.height)) {
+            self.router
+                .cancel_item_drag(&mut self.input, &mut self.shell);
+            self.shell.folder.items.reflow(w, h, s::TASKBAR_H);
             self.width = w;
             self.height = h;
         }

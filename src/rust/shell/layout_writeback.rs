@@ -3,10 +3,10 @@
 use super::{
     desktop_items::Items,
     desktop_layout::{Layout, MAX_BYTES},
-    persistence::{LAYOUT, Store},
+    persistence::LAYOUT,
 };
 use crate::runtime::{
-    library::{self, required, result, scalar},
+    library::{required, result, scalar},
     worker::{Control, Task, Worker},
 };
 use alloc::vec::Vec;
@@ -26,18 +26,23 @@ impl Task for Save {
             Ok(v) => v,
             Err(_) => return c::R4StdConfig_error_write_failed,
         };
-        let context = match library::Context::new(&app) {
-            Ok(v) => v,
-            Err(_) => return c::R4StdConfig_error_write_failed,
-        };
-        if result(unsafe { c::R4StdAdaptersSettings_ensureDesktopDirs(0, context.system()) })
-            .is_err()
-        {
+        // CONFIG_V1 takes the loader context directly. The generic library
+        // dispatcher alone needs more stack than this entire save thread.
+        let Ok(config) = r4std::ConfigV1Client::init2(&app) else {
             return c::R4StdConfig_error_write_failed;
-        }
-        match Store::new(&app).and_then(|store| store.save(LAYOUT, &self.bytes)) {
-            Ok(code) => code,
-            Err(_) => c::R4StdConfig_error_write_failed,
+        };
+        let caller = self.raw as u64;
+        unsafe {
+            if config.ensure_dirs(caller, r4std::ensure_dirs_desktop) < 0 {
+                return c::R4StdConfig_error_write_failed;
+            }
+            config.save_document(
+                caller,
+                LAYOUT.as_ptr(),
+                LAYOUT.len() as u64,
+                self.bytes.as_ptr(),
+                self.bytes.len() as u64,
+            )
         }
     }
 }

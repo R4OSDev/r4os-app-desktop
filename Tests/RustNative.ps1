@@ -102,6 +102,9 @@ try {
     $libraryLib=Join-Path $work 'libr4os_library_helpers.rlib'
     InvokeChecked $rustc @('--edition=2024','--crate-name','r4os_library_helpers','--crate-type','rlib',$librarySource,'--extern',('r4os_sdk='+$sdkLib),
         '--extern',('r4os_text_core='+$textLib),'-L',('dependency='+$work),'-o',$libraryLib)
+    $standardSource=Join-Path $libraries 'R4STD/Bindings/Rust/src/lib.rs'
+    $standardLib=Join-Path $work 'libr4std.rlib'
+    InvokeChecked $rustc @('--edition=2024','--crate-name','r4std','--crate-type','rlib',$standardSource,'--extern',('r4os_sdk='+$sdkLib),'-L',('dependency='+$work),'-o',$standardLib)
     $graphicsSource=Join-Path $libraries 'R4GFX/Bindings/Rust/src/lib.rs'
     $graphicsLib=Join-Path $work 'libr4gfx.rlib'
     InvokeChecked $rustc @('--edition=2024','--crate-name','r4gfx','--crate-type','rlib',$graphicsSource,'--extern',('r4os_sdk='+$sdkLib),'-L',('dependency='+$work),'-o',$graphicsLib)
@@ -114,7 +117,7 @@ try {
     # The Linux native fixture therefore links as an ordinary executable.
     $hostLinkArgs=if($IsLinux){@('-C','link-arg=-no-pie')}else{@()}
     InvokeChecked $rustc (@('--edition=2024','--test',$source,'--extern',('r4os_display_geometry='+$geometryLib),'--extern',('r4os_contract='+$contractLib),
-        '--extern',('r4os_sdk='+$sdkLib),'--extern',('r4os_text_core='+$textLib),'--extern',('r4os_library_helpers='+$libraryLib),'--extern',('r4gfx='+$graphicsLib),
+        '--extern',('r4os_sdk='+$sdkLib),'--extern',('r4os_text_core='+$textLib),'--extern',('r4os_library_helpers='+$libraryLib),'--extern',('r4std='+$standardLib),'--extern',('r4gfx='+$graphicsLib),
         '--extern',('r4enc='+$encoderLib),'-L',('dependency='+$work),'-L',('native='+$work),'-l','static=desktop-content','-C',('link-arg='+$facades),
         '-C',('link-arg='+(Join-Path $native 'lib/r4sdk_storage.o')),'-C',('link-arg='+$textOracle),
         '-C',('link-arg='+(Join-Path $native 'lib/r4libraries_helpers.o')),'-C',('link-arg='+(Join-Path $native 'lib/r4libraries_facades.o')),

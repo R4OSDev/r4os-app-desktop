@@ -4,18 +4,16 @@ use super::{
     configuration::bytes_z,
     desktop_layout::{Layout, Position},
 };
-use crate::input::event::Target;
+use crate::{input::event::Target, render::geometry::Rect};
 use alloc::vec::Vec;
 use core::cmp::Ordering;
 use r4os_library_helpers::{raw as c, standard::Shortcut};
 use r4os_sdk::abi::LaunchPolicy;
 pub const CAPACITY: usize = 32;
-pub const ICON_W: i32 = 72;
-pub const ICON_H: i32 = 62;
+pub const ICON_W: i32 = 96;
+pub const ICON_H: i32 = 68;
 pub const CELL_W: i32 = 108;
 pub const CELL_H: i32 = 76;
-pub const START_X: i32 = 24;
-pub const START_Y: i32 = 76;
 pub const FOLDER_ICON: &[u8] = b"C:\\R4OS\\Media\\Icons\\Folder.ico";
 pub const EXPLORER: &[u8] = b"C:\\R4OS\\SOFTWARE\\DESKTOP\\EXPLORER.R4X";
 const TARGETS: [Target; CAPACITY] = [
@@ -276,16 +274,49 @@ impl Items {
         self.layout_with(&Layout::default(), width, height, bar)
     }
     pub fn layout_with(&mut self, saved: &Layout, width: i32, height: i32, bar: i32) {
-        let grid = Grid::new(width, height, bar);
+        self.place(Grid::new(width, height, bar), |item| {
+            saved.position(item.path())
+        });
+    }
+    pub fn reflow(&mut self, width: i32, height: i32, bar: i32) {
+        self.place(Grid::new(width, height, bar), |item| {
+            Some(Position {
+                x: item.x,
+                y: item.y,
+            })
+        });
+    }
+    fn place(&mut self, grid: Grid, preferred: impl Fn(&Item) -> Option<Position>) {
         let mut occupied = [Position::default(); CAPACITY];
+        let mut count = 0;
+        let mut placed = [false; CAPACITY];
+        let mut desired = [None; CAPACITY];
+        // Reserve valid saved cells before a new or off-screen item can take one.
         for (i, item) in self.entries.iter_mut().enumerate() {
-            let desired = saved
-                .position(item.path())
-                .unwrap_or_else(|| grid.auto_position(i));
-            let position = grid.first_free(desired, &occupied[..i]);
-            item.x = position.x;
-            item.y = position.y;
-            occupied[i] = position;
+            desired[i] = preferred(item);
+            if let Some(p) = desired[i].filter(|p| grid.fits(*p)) {
+                let target = grid.position(grid.cell(p));
+                if !occupied[..count].contains(&target) {
+                    (item.x, item.y) = (target.x, target.y);
+                    occupied[count] = target;
+                    count += 1;
+                    placed[i] = true;
+                }
+            }
+        }
+        for saved in [true, false] {
+            for (i, item) in self.entries.iter_mut().enumerate() {
+                if placed[i] || desired[i].is_some() != saved {
+                    continue;
+                }
+                let target = grid.first_free(
+                    desired[i].unwrap_or_else(|| grid.auto_position(i)),
+                    &occupied[..count],
+                );
+                (item.x, item.y) = (target.x, target.y);
+                occupied[count] = target;
+                count += 1;
+            }
         }
     }
     pub fn snap_preview(
@@ -331,57 +362,110 @@ impl Items {
     }
 }
 #[derive(Clone, Copy, Debug)]
-pub struct Cell {
-    pub row: i32,
-    pub column: i32,
+struct Cell {
+    row: i32,
+    column: i32,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Axis {
+    pub count: i32,
+    length: i32,
+    travel: i32,
+}
+impl Axis {
+    fn new(length: i32, icon: i32, pitch: i32) -> Self {
+        let length = length.max(0);
+        let travel = (length - icon).max(0);
+        Self {
+            count: 1 + travel / pitch,
+            length,
+            travel,
+        }
+    }
+    // Cells partition the entire work area, even with a partial nominal pitch.
+    pub fn edge(self, index: i32) -> i32 {
+        (i64::from(index) * i64::from(self.length) / i64::from(self.count)) as i32
+    }
+    // Spread the item anchors between the first and last fully visible positions.
+    fn anchor(self, index: i32) -> i32 {
+        (i64::from(index) * i64::from(self.travel) / i64::from((self.count - 1).max(1))) as i32
+    }
+    fn nearest(self, coordinate: i32) -> i32 {
+        let offset = i64::from(coordinate.clamp(0, self.travel));
+        ((offset * i64::from(self.count - 1) + i64::from(self.travel / 2))
+            / i64::from(self.travel.max(1))) as i32
+    }
 }
 #[derive(Clone, Copy, Debug)]
 pub struct Grid {
-    rows: usize,
-    max_x: i32,
-    max_y: i32,
+    pub x: Axis,
+    pub y: Axis,
 }
 impl Grid {
-    /// Input dimensions belong to the admitted Desktop/output domain.
     pub fn new(width: i32, height: i32, bar: i32) -> Self {
-        let bottom = (START_Y + CELL_H).max(height - bar - 8);
         Self {
-            rows: ((bottom - START_Y) / CELL_H).max(1) as usize,
-            max_x: 0.max(width - ICON_W),
-            max_y: 0.max(height - bar - ICON_H),
+            x: Axis::new(width, ICON_W, CELL_W),
+            y: Axis::new(height.saturating_sub(bar), ICON_H, CELL_H),
         }
     }
+    fn fits(self, p: Position) -> bool {
+        (0..=self.x.travel).contains(&p.x) && (0..=self.y.travel).contains(&p.y)
+    }
+    fn cell(self, p: Position) -> Cell {
+        Cell {
+            row: self.y.nearest(p.y),
+            column: self.x.nearest(p.x),
+        }
+    }
+    fn position(self, c: Cell) -> Position {
+        Position {
+            x: self.x.anchor(c.column),
+            y: self.y.anchor(c.row),
+        }
+    }
+    pub fn cell_bounds(self, p: Position) -> Rect {
+        let c = self.cell(p);
+        let (x, y) = (self.x.edge(c.column), self.y.edge(c.row));
+        Rect::new(
+            x,
+            y,
+            self.x.edge(c.column + 1) - x,
+            self.y.edge(c.row + 1) - y,
+        )
+    }
     pub fn auto_position(self, index: usize) -> Position {
-        self.position_for_cell(Cell {
-            row: (index % self.rows) as i32,
-            column: (index / self.rows) as i32,
+        let rows = self.y.count as usize;
+        let columns = self.x.count as usize;
+        self.position(Cell {
+            row: (index % rows) as i32,
+            column: (index / rows % columns) as i32,
         })
     }
     pub fn first_free(self, desired: Position, occupied: &[Position]) -> Position {
-        let cell = self.cell_for_position(desired);
-        let mut linear = cell.column.max(0) as usize * self.rows + cell.row.max(0) as usize;
-        for _ in 0..CAPACITY * 2 {
-            let candidate = self.auto_position(linear);
-            if !occupied.contains(&candidate) {
-                return candidate;
+        let cell = self.cell(desired);
+        let nearest = self.position(cell);
+        if !occupied.contains(&nearest) {
+            return nearest;
+        }
+        // Beyond N occupied neighbours along either axis there is already a
+        // closer free cell. Equal distances keep the desktop's column order.
+        let radius = occupied.len() as i32;
+        let mut best = nearest;
+        let mut distance = i64::MAX;
+        for column in (cell.column - radius).max(0)..=(cell.column + radius).min(self.x.count - 1) {
+            for row in (cell.row - radius).max(0)..=(cell.row + radius).min(self.y.count - 1) {
+                let p = self.position(Cell { row, column });
+                let dx = i64::from(p.x) - i64::from(desired.x.clamp(0, self.x.travel));
+                let dy = i64::from(p.y) - i64::from(desired.y.clamp(0, self.y.travel));
+                let d = dx * dx + dy * dy;
+                if d < distance && !occupied.contains(&p) {
+                    best = p;
+                    distance = d;
+                }
             }
-            linear += 1;
         }
-        self.position_for_cell(self.cell_for_position(desired))
-    }
-    pub fn cell_for_position(self, p: Position) -> Cell {
-        let x = p.x.clamp(0, self.max_x);
-        let y = p.y.clamp(0, self.max_y);
-        Cell {
-            row: ((y - START_Y).max(0) / CELL_H).min((self.rows - 1) as i32),
-            column: (x - START_X).max(0) / CELL_W,
-        }
-    }
-    pub fn position_for_cell(self, c: Cell) -> Position {
-        Position {
-            x: (START_X + c.column * CELL_W).clamp(0, self.max_x),
-            y: (START_Y + c.row * CELL_H).clamp(0, self.max_y),
-        }
+        best
     }
 }
 #[cfg(test)]
@@ -418,7 +502,7 @@ mod tests {
         assert_eq!(items.entries()[0].title(), b"TOOLS");
         assert_eq!(items.entries()[1].kind, Kind::Program);
         assert_eq!(items.entries()[1].title(), b"APP");
-        assert_eq!(items.hit(START_X + 4, START_Y + 4), Some(0));
+        assert_eq!(items.hit(4, 4), Some(0));
     }
     #[test]
     fn original_restore_and_collision_next_cell() {
@@ -428,13 +512,13 @@ mod tests {
             b"C:\\R4OS\\DESKTOP\\GAMMA.LNK",
         ]);
         let mut saved = Layout::default();
-        saved.add(items.entries[0].path(), START_X, START_Y);
-        saved.add(items.entries[1].path(), START_X, START_Y);
+        saved.add(items.entries[0].path(), 0, 0);
+        saved.add(items.entries[1].path(), 0, 0);
         items.layout_with(&saved, 1280, 720, 28);
-        assert_eq!((items.entries[0].x, items.entries[0].y), (START_X, START_Y));
+        assert_eq!((items.entries[0].x, items.entries[0].y), (0, 0));
         assert_eq!(
             (items.entries[1].x, items.entries[1].y),
-            (START_X, START_Y + CELL_H)
+            (0, Grid::new(1280, 720, 28).y.anchor(1))
         );
         assert_ne!(
             (items.entries[2].x, items.entries[2].y),
@@ -483,9 +567,9 @@ mod tests {
         items.entries[2].x = items.entries[0].x + 9;
         items.entries[2].y = items.entries[0].y + 7;
         items.snap(2, 1280, 720, 28);
-        assert_eq!((items.entries[0].x, items.entries[0].y), (START_X, START_Y));
+        assert_eq!((items.entries[0].x, items.entries[0].y), (0, 0));
         assert_eq!((items.entries[1].x, items.entries[1].y), beta);
-        assert_ne!((items.entries[2].x, items.entries[2].y), (START_X, START_Y));
+        assert_ne!((items.entries[2].x, items.entries[2].y), (0, 0));
         assert_ne!((items.entries[2].x, items.entries[2].y), beta);
     }
     #[test]
@@ -497,18 +581,12 @@ mod tests {
         ]);
         items.layout(1280, 720, 28);
         let grid = Grid::new(1280, 720, 28);
-        assert_eq!(
-            grid.auto_position(0),
-            Position {
-                x: START_X,
-                y: START_Y
-            }
-        );
+        assert_eq!(grid.auto_position(0), Position { x: 0, y: 0 });
         assert_eq!(
             grid.auto_position(1),
             Position {
-                x: START_X,
-                y: START_Y + CELL_H
+                x: 0,
+                y: grid.y.anchor(1)
             }
         );
         items.entries[2].x = items.entries[0].x + 12;
@@ -522,6 +600,62 @@ mod tests {
                 y: items.entries[2].y
             }
         );
+    }
+    #[test]
+    fn all_grid_cells_round_trip_and_reach_the_last_visible_pixel() {
+        for (width, height) in [
+            (1024, 768),
+            (1280, 720),
+            (1920, 1080),
+            (2560, 1440),
+            (1001, 751),
+        ] {
+            let grid = Grid::new(width, height, 32);
+            let cells = (grid.x.count * grid.y.count) as usize;
+            assert_eq!(grid.auto_position(0), Position { x: 0, y: 0 });
+            let last = grid.auto_position(cells - 1);
+            assert_eq!((last.x + ICON_W, last.y + ICON_H), (width, height - 32));
+            let mut area = 0;
+            for i in 0..cells {
+                let p = grid.auto_position(i);
+                let bounds = grid.cell_bounds(p);
+                assert!(bounds.contains(p.x, p.y));
+                assert!(bounds.contains(p.x + ICON_W - 1, p.y + ICON_H - 1));
+                assert_eq!(grid.first_free(p, &[]), p);
+                area += bounds.w * bounds.h;
+            }
+            assert_eq!(area, width * (height - 32));
+            assert_ne!(grid.first_free(last, &[last]), last);
+        }
+    }
+    #[test]
+    fn restore_reserves_saved_cells_before_auto_items_and_reflows_on_resize() {
+        let mut items = items(&[
+            b"C:\x5cR4OS\x5cDESKTOP\x5cA.LNK",
+            b"C:\x5cR4OS\x5cDESKTOP\x5cB.LNK",
+            b"C:\x5cR4OS\x5cDESKTOP\x5cC.LNK",
+        ]);
+        let mut saved = Layout::default();
+        saved.add(items.entries[1].path(), 0, 0);
+        saved.add(items.entries[2].path(), 2500, 1400);
+        items.layout_with(&saved, 2560, 1440, 32);
+        assert_eq!((items.entries[1].x, items.entries[1].y), (0, 0));
+        items.reflow(1024, 768, 32);
+        assert_eq!(
+            (items.entries[2].x, items.entries[2].y),
+            (1024 - ICON_W, 768 - 32 - ICON_H)
+        );
+        let mut reloaded = Layout::default();
+        let positions: alloc::vec::Vec<_> = items
+            .entries()
+            .iter()
+            .map(|v| {
+                reloaded.add(v.path(), v.x, v.y);
+                (v.x, v.y)
+            })
+            .collect();
+        items.layout_with(&reloaded, 1024, 768, 32);
+        assert!(items.entries().iter().map(|v| (v.x, v.y)).eq(positions));
     }
     #[test]
     fn original_shortcut_metadata() {

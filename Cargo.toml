@@ -26,6 +26,7 @@ r4os-contract = { version = "=0.1.0" }
 r4os-library-helpers = { path = "../../Libraries/Shared/Rust", version = "=0.1.0" }
 r4os-text-core = { path = "../../Libraries/R4STD/Rust", version = "=0.1.1" }
 r4os-display-geometry = { path = "../../Libraries/R4GFX/Display/Rust", version = "=0.1.0" }
+r4std = { package = "r4os-r4std", path = "../../Libraries/R4STD/Bindings/Rust", version = "=0.1.0" }
 r4gfx = { package = "r4os-r4gfx", path = "../../Libraries/R4GFX/Bindings/Rust", version = "=0.1.0" }
 r4enc = { package = "r4os-r4enc", path = "../../Libraries/R4ENC/Bindings/Rust", version = "=0.1.0" }
 

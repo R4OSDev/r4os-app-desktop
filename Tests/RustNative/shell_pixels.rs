@@ -1,4 +1,4 @@
-//! Whole-canvas BLAKE3 references generated first from unchanged Zig146.
+//! Whole-canvas BLAKE3 references for the desktop grid and the retained Zig146 dialogs.
 //! Both fixtures use built-in fonts and absent file/resource icon providers.
 use crate::{
     input::event::Target,
@@ -54,10 +54,10 @@ impl desktop_view::Icons for NoIcons {
 #[test]
 fn original_twenty_four_desktop_modal_settings_audio_and_menu_pixels() {
     let expected = [
-        "91e884539162762ae928b750b78cad8fe1266fac1587f6987e92c3c551be64dd",
-        "a18f7be871b2289df30f37b7c568804261b3a3cea0c5dd3ef3f51965edbbc573",
-        "092c0ca286954c62f6e76f5e23c4f0b0d3862714cdb7c48a89a096627318adb5",
-        "6d2a44b13859c7bd333049c62fdf5658834a240ac305873f51833509ac0804fc",
+        "5f21939296dbc0ba63806887d465375f3c2229c17533b973132a516a928c7f1c",
+        "19ac6178a4bac3099332916b895affcb122d534426ba5e68a93cab8883b872a2",
+        "efb319bf44a3fcedba0b1bc635da66c550aaf2e5ec92be03a92027b83c17967c",
+        "7a6777d2549e01d2cd139fbc6a14af0cb201c29e3d1a96e5e6394e4766cecd38",
         "889e2fb794792eaacc82d4e4e80c99dffed38659d323cbe9c393bb3c83fdd186",
         "16bcb572406f0c35e10980e9bbdf2eb1c93597419c0d0cf9359742d45fcf974a",
         "e427ee206d4c356c2f0ee6e05508554d3708f5cb56d1cc56bf8e905f7d00f9a1",
@@ -280,6 +280,46 @@ fn original_twenty_four_desktop_modal_settings_audio_and_menu_pixels() {
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect::<alloc::string::String>();
-        assert_eq!(actual, expected, "original shell case {case}");
+        assert_eq!(actual, expected, "shell pixel case {case}");
+    }
+}
+
+#[test]
+fn full_hd_icon_grid_draws_distant_edges_and_respects_partial_damage() {
+    use crate::render::geometry::Rect;
+    let (w, h) = (1920, 1080);
+    let mut items = Items::new().unwrap();
+    items.add(Item::new(b"C:\x5cA.R4X", FsKind::File));
+    items.layout(w, h, 32);
+    let paint = |clip: Option<Rect>| {
+        let mut pixels = vec![0x123456; (w * h) as usize];
+        {
+            let mut scene = CpuScene::new(&mut pixels, w, h).unwrap();
+            if let Some(rect) = clip {
+                scene.set_paint_clip(rect);
+            }
+            let mut cache = Cache::new().unwrap();
+            let mut fonts = Builtin;
+            let mut ui = Ui::new(Painter::cpu(&mut scene), &mut cache, &mut fonts);
+            desktop_view::grid(&mut ui, w, h, &items, 0).unwrap();
+        }
+        pixels
+    };
+    let full = paint(None);
+    assert_eq!(full[0], 0xf0c040);
+    assert_eq!(full[(799 * w + 1919) as usize], 0x20a0a0);
+    assert_eq!(full[(1047 * w + 1733) as usize], 0x20a0a0);
+    assert_eq!(full[(1048 * w + 1733) as usize], 0x123456);
+    let clip = Rect::new(1710, 927, 210, 138);
+    let partly = paint(Some(clip));
+    for (i, &pixel) in partly.iter().enumerate() {
+        assert_eq!(
+            pixel,
+            if clip.contains(i as i32 % w, i as i32 / w) {
+                full[i]
+            } else {
+                0x123456
+            }
+        );
     }
 }

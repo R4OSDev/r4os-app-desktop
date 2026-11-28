@@ -2,12 +2,18 @@
 //! by selection and saved positions. Icons only borrow cached pixels.
 use super::{
     desktop_items::{self as items, Grid, Item, Items, LaunchKind},
-    desktop_layout::Position,
     style as s,
 };
 use crate::{
     input::event::Target,
-    render::{geometry::Rect, icons, primitive_assets::Result, text::cache::Fonts, ui::Ui},
+    render::{
+        geometry::{Rect, work_area},
+        icons,
+        primitive_assets::Result,
+        scene::intersect,
+        text::{cache::Fonts, layout},
+        ui::Ui,
+    },
 };
 pub trait Icons {
     fn item<F: Fonts>(
@@ -30,12 +36,7 @@ impl Icons for icons::Paint<'_> {
     }
 }
 pub fn item_rect(item: &Item) -> Rect {
-    Rect::new(
-        item.x,
-        item.y,
-        items::ICON_W.max(item.title().len() as i32 * 8 + 4),
-        items::ICON_H,
-    )
+    Rect::new(item.x, item.y, items::ICON_W, items::ICON_H)
 }
 pub fn paint(
     ui: &mut Ui<'_, '_, impl Fonts>,
@@ -75,12 +76,12 @@ pub fn paint_item(
         };
         let offset = i32::from(pressed == target);
         if active {
-            ui.rect(e.x + 2, e.y + 43, items::ICON_W - 4, 15, bg)?;
+            ui.rect(e.x + 2, e.y + 42, items::ICON_W - 4, 25, bg)?;
             if pressed == target {
                 ui.bevel(Rect::new(e.x, e.y, items::ICON_W, items::ICON_H), true)?;
             }
         }
-        let (x, y) = (e.x + 20 + offset, e.y + 6 + offset);
+        let (x, y) = (e.x + (items::ICON_W - 32) / 2 + offset, e.y + 6 + offset);
         if !icons.item(ui, e, x, y)? {
             builtin(ui, x, y, e.launch_kind)?;
         }
@@ -90,20 +91,32 @@ pub fn paint_item(
                 s::TEXT,
             )?;
         }
-        let title = e.title();
-        // Multiword shortcuts can use two lines inside the existing hit area.
-        let split = (title.len() * 8 > (items::CELL_W - 4) as usize)
-            .then(|| title.iter().enumerate()
-                .filter(|(_, c)| **c == b' ')
-                .map(|(i, _)| i)
-                .min_by_key(|i| i.abs_diff(title.len() / 2)))
-            .flatten();
-        let (first, second) = split.map_or((title, &[][..]), |i| (&title[..i], &title[i + 1..]));
-        let top = if second.is_empty() { 47 } else { 43 };
-        for (row, label) in [first, second].into_iter().enumerate() {
-            if label.is_empty() { continue; }
-            let width = (label.len() as i32 * 8).min(items::ICON_W - 8);
-            ui.text(e.x + (items::ICON_W - width) / 2, e.y + top + row as i32 * 8, label, fg, bg)?;
+        let mut title = e.title();
+        const COLUMNS: usize = (items::ICON_W as usize - 4) / layout::CELL;
+        // Titles contain at most 31 bytes. Three lines fit the complete name,
+        // including unbroken filenames. Never split an encoded scalar.
+        for row in 0..3 {
+            if title.is_empty() {
+                break;
+            }
+            let mut end = 0;
+            let mut columns = 0;
+            let mut word = None;
+            while end < title.len() && columns < COLUMNS {
+                if title[end] == b' ' && end > 0 && title.len() - end - 1 <= (2 - row) * COLUMNS {
+                    word = Some((end, columns));
+                }
+                end += layout::decode(&title[end..]).1;
+                columns += 1;
+            }
+            if end < title.len() && title[end] != b' ' {
+                if let Some(split) = word {
+                    (end, columns) = split;
+                }
+            }
+            let x = e.x + (items::ICON_W - (columns * layout::CELL) as i32) / 2;
+            ui.text(x, e.y + 43 + row as i32 * 8, &title[..end], fg, bg)?;
+            title = title[end..].trim_ascii_start();
         }
     }
     Ok(())
@@ -134,60 +147,26 @@ pub fn grid(
     items: &Items,
     drag_index: usize,
 ) -> Result<()> {
-    if drag_index >= items.entries().len() || width <= 0 || height <= s::TASKBAR_H {
+    let Some(clip) = intersect(ui.painter.clip(), work_area(width, height, s::TASKBAR_H)) else {
         return Ok(());
-    }
-    let bottom = height - s::TASKBAR_H;
-    let metrics = Grid::new(width, height, s::TASKBAR_H);
-    let preview = items.snap_preview(drag_index, width, height, s::TASKBAR_H);
-    let mut seen = [Position { x: 0, y: 0 }; items::CAPACITY * 2];
-    let mut count = 0;
-    for i in 0..items::CAPACITY * 2 {
-        let p = metrics.auto_position(i);
-        if seen[..count].contains(&p) {
-            continue;
+    };
+    let Some(preview) = items.snap_preview(drag_index, width, height, s::TASKBAR_H) else {
+        return Ok(());
+    };
+    let grid = Grid::new(width, height, s::TASKBAR_H);
+    // Draw each shared edge once. Even a full-screen overlay only needs one
+    // primitive per grid line, and later moves only paint the damaged spans.
+    for column in 0..=grid.x.count {
+        let x = grid.x.edge(column).min(width - 1);
+        if (clip.x..clip.right()).contains(&x) {
+            ui.rect(x, clip.y, 1, clip.h, 0x20a0a0)?;
         }
-        seen[count] = p;
-        count += 1;
-        let hot = preview == Some(p);
-        let color = if hot { 0xf0c040 } else { 0x20a0a0 };
-        let right = width.min(p.x + items::CELL_W);
-        let end = bottom.min(p.y + items::CELL_H);
-        if right <= p.x || end <= p.y {
-            continue;
-        }
-        let old = ui.painter.clip();
-        ui.painter.set_clip(Rect::new(0, 0, width, bottom));
-        let result = (|| {
-            for y in [p.y, end - 1] {
-                let mut x = p.x.max(0);
-                while x < right {
-                    ui.rect(x, y, 3.min(right - x), 1, color)?;
-                    x += 6;
-                }
-            }
-            for x in [p.x, right - 1] {
-                let mut y = p.y.max(0);
-                while y < end {
-                    ui.rect(x, y, 1, 3.min(end - y), color)?;
-                    y += 6;
-                }
-            }
-            if hot {
-                ui.outline(
-                    Rect::new(
-                        p.x + 1,
-                        p.y + 1,
-                        items::ICON_W.min(right - p.x - 2),
-                        items::ICON_H.min(end - p.y - 2),
-                    ),
-                    color,
-                )?;
-            }
-            Ok(())
-        })();
-        ui.painter.set_clip(old);
-        result?;
     }
-    Ok(())
+    for row in 0..=grid.y.count {
+        let y = grid.y.edge(row).min(height - s::TASKBAR_H - 1);
+        if (clip.y..clip.bottom()).contains(&y) {
+            ui.rect(clip.x, y, clip.w, 1, 0x20a0a0)?;
+        }
+    }
+    ui.outline(grid.cell_bounds(preview), 0xf0c040)
 }

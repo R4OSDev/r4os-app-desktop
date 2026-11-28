@@ -15,6 +15,7 @@ dependencies = [
  "r4os-library-helpers",
  "r4os-r4enc",
  "r4os-r4gfx",
+ "r4os-r4std",
  "r4os-sdk",
  "r4os-text-core",
 ]
@@ -40,6 +41,13 @@ dependencies = [
 
 [[package]]
 name = "r4os-r4gfx"
+version = "0.1.0"
+dependencies = [
+ "r4os-sdk",
+]
+
+[[package]]
+name = "r4os-r4std"
 version = "0.1.0"
 dependencies = [
  "r4os-sdk",
