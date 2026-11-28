@@ -581,29 +581,42 @@ fn copy_opaque(
     }
     false
 }
-fn copy_opaque_layers(cache: &Cache, tile: Rect, target: &mut CpuScene<'_>, candidates: Mask, stats: &mut Stats) -> bool {
-    // Validate the complete list before touching any output pixel. Unknown
-    // alpha and external/profiled surfaces use the original color provider.
+fn copy_binary_layers(cache: &Cache, tile: Rect, target: &mut CpuScene<'_>, candidates: Mask, stats: &mut Stats) -> bool {
+    // Check the whole tile before writing. Fractional alpha and external
+    // surfaces still compose with the color provider at full precision.
     let overlaps = || candidates.iter().filter_map(|i| {
         let c = cache.commands()[i];
         intersect(tile, c.scissor).map(|clip| (&cache.entries()[c.entry as usize], clip))
     });
-    if !overlaps().all(|(e, _)| !e.external && e.opaque) {
+    if !overlaps().all(|(e, _)| !e.external && e.binary_alpha) {
         return false;
     }
     let output = target.full_rect();
     for (entry, clip) in overlaps() {
         let first = offset(entry, clip);
         let dest = (clip.y - output.y) as usize * output.w as usize + (clip.x-output.x) as usize;
-        let pixels = PixelBytes::from_words(entry.pixels());
+        let source = entry.pixels();
+        let width = clip.w as usize;
+        let mut copied = 0;
         for y in 0..clip.h as usize {
             let row = dest + y * output.w as usize;
-            pixels.copy_masked_to(first + y * entry.bounds.w as usize, &mut target.pixels[row..row+clip.w as usize], 0xffffff, 0);
+            let target = &mut target.pixels[row..row + width];
+            let offset = first + y * entry.bounds.w as usize;
+            if entry.opaque {
+                PixelBytes::from_words(source).copy_masked_to(offset, target, 0xffffff, 0);
+                copied += width as u64;
+            } else {
+                for (&pixel, dst) in source[offset..offset + width].iter().zip(target) {
+                    if pixel != 0 {
+                        *dst = pixel & 0xffffff;
+                        copied += 1;
+                    }
+                }
+            }
         }
-        let pixels = clip.w as u64 * clip.h as u64;
         stats.commands += 1;
-        stats.pixels += pixels;
-        stats.direct_pixels += pixels;
+        stats.pixels += copied;
+        stats.direct_pixels += copied;
     }
     true
 }
@@ -678,7 +691,7 @@ fn paint(
                     stats.direct_pixels = stats.direct_pixels.saturating_add(count);
                     continue;
                 }
-                if copy_opaque_layers(cache, tile, target, block.candidates, &mut stats) {
+                if copy_binary_layers(cache, tile, target, block.candidates, &mut stats) {
                     continue;
                 }
                 scratch.touched.fill(0);

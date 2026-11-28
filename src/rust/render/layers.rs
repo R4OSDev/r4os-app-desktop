@@ -23,6 +23,7 @@ pub struct Entry {
     pub initialized: bool,
     pub(crate) external: bool,
     pub(crate) opaque: bool,
+    pub(crate) binary_alpha: bool,
     solid_background: Option<u32>,
     pub(crate) background_applied: bool,
 }
@@ -133,6 +134,7 @@ impl Cache {
                 initialized: from.initialized,
                 external: from.external,
                 opaque: from.opaque,
+                binary_alpha: from.binary_alpha,
                 solid_background: from.solid_background,
                 background_applied: from.background_applied,
             };
@@ -748,6 +750,7 @@ impl Cache {
         let generation = entry.generation.checked_add(1).ok_or(Error::Overflow)?;
         if !mirror {
             entry.opaque = false;
+            entry.binary_alpha = false;
             entry.generation = generation;
             entry.initialized = true;
             entry.dirty = None;
@@ -759,7 +762,10 @@ impl Cache {
         }
         let source = scene.as_ref().ok_or(Error::State)?.pixels();
         let previously_opaque = entry.initialized && entry.opaque;
-        let mut opaque = !entry.initialized || repaint == entry.bounds || previously_opaque;
+        let previously_binary = entry.initialized && entry.binary_alpha;
+        let full = !entry.initialized || repaint == entry.bounds;
+        let mut opaque = full || previously_opaque;
+        let mut binary_alpha = full || previously_binary;
         let mut changed = None::<Rect>;
         for row in 0..repaint.h as usize {
             let offset = ((repaint.y - entry.bounds.y) as usize + row) * entry.bounds.w as usize
@@ -771,18 +777,25 @@ impl Cache {
                 // Unknown unchanged rows cannot upgrade a partly transparent
                 // layer. Known opaque rows retain their existing proof.
                 opaque &= previously_opaque;
+                binary_alpha &= previously_binary;
                 continue;
             }
             // Reuse the changed-row traversal, never a per-composition tile
             // scan, to certify a complete opaque layer conservatively.
             opaque =
                 opaque && source.iter().fold(u32::MAX, |bits, pixel| bits & *pixel) >> 24 == 255;
+            // A transparent premultiplied pixel is exactly zero. Every other
+            // pixel in a binary-alpha layer must be fully opaque.
+            if binary_alpha && !opaque {
+                binary_alpha = source.iter().all(|&p| p == 0 || p >> 24 == 255);
+            }
             destination.copy_from_slice(source);
             self.changed_bytes = self.changed_bytes.saturating_add((width * 4) as u64);
             let line = Rect::new(repaint.x, repaint.y + row as i32, repaint.w, 1);
             changed = Some(changed.map_or(line, |old| old.merged(line)));
         }
         entry.opaque = opaque;
+        entry.binary_alpha = binary_alpha;
         if let Some(rect) = changed {
             entry.generation = generation;
             entry.dirty = Some(entry.dirty.map_or(rect, |old| old.merged(rect)));
@@ -888,6 +901,7 @@ mod tests {
         cache.finish(None).unwrap();
         assert!(!cache.entries[0].opaque);
         assert_eq!(cache.entries[0].pixels()[19], 0);
+        assert!(cache.entries[0].binary_alpha);
         // A wholly unchanged full capture retains the unknown/transparent state.
         cache.start(Mode::Desktop(full), None).unwrap();
         cache
@@ -907,6 +921,31 @@ mod tests {
         cache.finish(None).unwrap();
         assert!(!cache.entries[0].opaque);
         assert_eq!(cache.entries[0].pixels()[19], 0);
+        assert!(cache.entries[0].binary_alpha);
+        // A fractional pixel outside later damage still requires blending.
+        use crate::render::{
+            pixels::PixelBytes,
+            primitive_image::{Format, Picture, View},
+        };
+        cache.start(Mode::Desktop(full), None).unwrap();
+        cache.paint(1, full, hole, None, None, |p| {
+            p.picture(Picture {
+                view: View::new(Format::Argb, 1, 1, 4,
+                    PixelBytes::from_words(&[0x80000000]).bytes()),
+                viewport: hole,
+                clip: hole,
+                source_x: 0,
+                source_y: 0,
+                guest_w: 1,
+                guest_h: 1,
+            })
+        }).unwrap();
+        cache.finish(None).unwrap();
+        assert!(!cache.entries[0].binary_alpha);
+        cache.start(Mode::Desktop(full), None).unwrap();
+        cache.paint(1, full, other, None, None, |p| p.fill(other, 0x654321)).unwrap();
+        cache.finish(None).unwrap();
+        assert!(!cache.entries[0].binary_alpha);
         // A fully changed opaque capture can establish a new whole-layer proof.
         cache.start(Mode::Desktop(full), None).unwrap();
         cache
@@ -914,6 +953,7 @@ mod tests {
             .unwrap();
         cache.finish(None).unwrap();
         assert!(cache.entries[0].opaque);
+        assert!(cache.entries[0].binary_alpha);
     }
     #[test]
     fn explicit_filled_capture_initializes_scratch_and_preserves_partial_damage() {

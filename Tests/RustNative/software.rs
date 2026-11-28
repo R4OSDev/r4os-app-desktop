@@ -35,6 +35,7 @@ fn original_partial_tiles_match_linear_reference_origins_holes_and_translucent_c
             let a = Rect::new(ox + 5, oy + 7, 101, 75);
             let b = Rect::new(ox + 112, oy + 76, 7, 9);
             let alpha = Rect::new(a.x + 3, a.y + 4, 2, 2);
+            let stripe = Rect::new(a.x + 49, a.y + 3, 1, a.h - 5);
             let mut outputs = [vec![0x123456u32; 130 * 97], vec![0x123456; 130 * 97]];
             let mut counts = [Stats::default(); 2];
             for reference in 0..2 {
@@ -45,6 +46,11 @@ fn original_partial_tiles_match_linear_reference_origins_holes_and_translucent_c
                         .cache
                         .paint(1, bounds, damage, None, None, |p| p.fill(damage, color))
                         .unwrap();
+                }
+                for damage in [a, b] {
+                    owner.cache.paint(3, bounds, damage, None, None, |p| {
+                        p.fill(stripe, 0x20a0a0)
+                    }).unwrap();
                 }
                 if cursor {
                     let white = [0x80ffffffu32; 4];
@@ -70,11 +76,22 @@ fn original_partial_tiles_match_linear_reference_origins_holes_and_translucent_c
                         .unwrap();
                 }
                 if reference != 0 {
-                    // Transparent final damage disables only the opaque copy.
+                    // Fractional alpha outside both scissors forces COLOR_V1.
+                    // All pixels inside the reference damage stay transparent.
+                    let outside = Rect::new(ox, oy, 1, 1);
                     for damage in [a, b] {
                         owner
                             .cache
-                            .paint(99, bounds, damage, None, None, |_| Ok(()))
+                            .paint(99, bounds, damage, None, None, |p| p.picture(Picture {
+                                view: View::new(Format::Argb, 1, 1, 4,
+                                    PixelBytes::from_words(&[0x80000000]).bytes()),
+                                viewport: outside,
+                                clip: outside,
+                                source_x: 0,
+                                source_y: 0,
+                                guest_w: 1,
+                                guest_h: 1,
+                            }))
                             .unwrap();
                     }
                 }
@@ -89,6 +106,8 @@ fn original_partial_tiles_match_linear_reference_origins_holes_and_translucent_c
                 let y = oy + (i / 130) as i32;
                 let expected = if cursor && alpha.contains(x, y) {
                     0xbcbcbc
+                } else if stripe.contains(x, y) {
+                    0x20a0a0
                 } else if b.contains(x, y) {
                     0x24a6df
                 } else if a.contains(x, y) {
