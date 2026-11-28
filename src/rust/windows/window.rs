@@ -57,12 +57,20 @@ pub(crate) struct Decoration {
     maximized: bool,
     fullscreen: bool,
 }
+/// Ordinary apps reuse their display slot's placement. Keep it while an app
+/// with an explicit opening size occupies that slot.
+#[derive(Clone, Copy, Debug)]
+struct SlotPlacement {
+    normal: Rect,
+    maximized_frame: Option<Rect>,
+}
 #[derive(Clone, Debug)]
 pub struct Window {
     kind: Kind,
     starting: bool,
     current: Rect,
     normal: Rect,
+    slot_placement: Option<SlotPlacement>,
     visible: bool,
     minimized: bool,
     maximized: bool,
@@ -85,6 +93,7 @@ impl Window {
             starting: false,
             current: rect,
             normal: rect,
+            slot_placement: None,
             visible: true,
             minimized: false,
             maximized: false,
@@ -108,13 +117,21 @@ impl Window {
     pub fn saved_geometry(&self) -> Rect {
         self.normal
     }
-    pub fn reconfigure(&mut self, transform: impl Fn(Rect) -> Rect, output: Rect, work: Rect) {
+    pub fn reconfigure(
+        &mut self,
+        transform: impl Fn(Rect) -> Rect,
+        areas: impl Fn(Rect) -> (Rect, Rect),
+    ) {
+        if let Some(slot) = &mut self.slot_placement {
+            slot.normal = transform(slot.normal);
+            slot.maximized_frame = slot.maximized_frame.map(|r| areas(r).1);
+        }
         self.normal = transform(self.normal);
         self.fullscreen_restore = transform(self.fullscreen_restore);
         self.current = if self.fullscreen {
-            output
+            areas(self.current).0
         } else if self.maximized {
-            work
+            areas(self.current).1
         } else {
             transform(self.current)
         };
@@ -215,6 +232,11 @@ impl Window {
     pub fn close(&mut self) {
         self.starting = false;
         self.leave_fullscreen();
+        if let Some(slot) = self.slot_placement.take() {
+            self.normal = slot.normal;
+            self.current = slot.maximized_frame.unwrap_or(slot.normal);
+            self.maximized = slot.maximized_frame.is_some();
+        }
         self.visible = false;
         self.minimized = false;
         self.close_requested = false;
@@ -278,8 +300,15 @@ impl Window {
     pub fn starting(&self) -> bool {
         self.starting
     }
-    pub fn begin_launch(&mut self, title: &CStr) {
+    pub fn begin_launch(&mut self, title: &CStr, initial: Option<Rect>) {
         self.bind(Kind::App, 0, title);
+        if let Some(frame) = initial {
+            self.slot_placement = Some(SlotPlacement {
+                normal: self.normal,
+                maximized_frame: self.maximized.then_some(self.current),
+            });
+            self.set_normal(frame);
+        }
         self.starting = true;
     }
     pub fn bind_app(&mut self, id: u32, title: &CStr) {

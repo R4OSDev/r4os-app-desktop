@@ -24,7 +24,7 @@ impl<'a, 'input> Desktop<'a, 'input> {
     ) -> core::result::Result<Accepted, Failure> {
         // Path syntax is cheap local validation. Header classification is I/O
         // and belongs exclusively to the copied worker request.
-        launch::path(request.path()).map_err(Failure::Path)?;
+        let path = launch::path(request.path()).map_err(Failure::Path)?;
         if request.policy != a::LaunchPolicy::console {
             if let Some(index) = self.hosted.single_instance(request.path()) {
                 if origin.is_some_and(|o| o.link_serial != 0) { return Err(Failure::Loader(r4os_sdk::storage::Error::Raw(a::desktop_link_result_unavailable))); }
@@ -75,12 +75,21 @@ impl<'a, 'input> Desktop<'a, 'input> {
             request.title()
         };
         caption[..title.len()].copy_from_slice(title);
+        let initial = if request.policy == a::LaunchPolicy::console {
+            None
+        } else {
+            launch::preferred_frame(&path).map(|(w, h)| {
+                let rect = self.hosted.model.windows.windows()[index].saved_geometry();
+                let (_, area) = layout::output(&self.outputs, rect, self.width, self.height);
+                Rect::new(rect.x, rect.y, w, h).clamp_inside(area)
+            })
+        };
         self.hosted
             .model
             .windows
             .window_mut(index)
             .unwrap()
-            .begin_launch(CStr::from_bytes_until_nul(&caption).unwrap());
+            .begin_launch(CStr::from_bytes_until_nul(&caption).unwrap(), initial);
         self.hosted
             .focus(index, session, env.app, time.tick, &mut self.dirty);
         self.bar();

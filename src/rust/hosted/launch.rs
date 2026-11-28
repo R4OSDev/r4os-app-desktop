@@ -1,10 +1,19 @@
 //! Desktop admission of loader targets. Installed image targets are rooted
 //! on the system drive; ordinary file paths retain the strict SDK contract.
+use crate::shell::desktop_folder::DefaultLink;
 use r4os_sdk::{
     abi as a,
     path::{self, FilePath},
     storage,
 };
+
+/// Outer frame of a newly opened system app, including its window chrome.
+pub fn preferred_frame(path: &FilePath) -> Option<(i32, i32)> {
+    let target = DefaultLink::ControlCenter.target();
+    let name = target.rsplit(|&c| c == b'\\').next().unwrap_or(target);
+    let path = path.as_bytes();
+    (path.eq_ignore_ascii_case(target) || path.eq_ignore_ascii_case(name)).then_some((789, 612))
+}
 
 #[derive(Debug)]
 pub enum Failure {

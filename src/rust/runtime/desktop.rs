@@ -397,8 +397,9 @@ impl<'a, 'input> Desktop<'a, 'input> {
             let shift = self.outputs.translation;
             for i in 0..4 {
                 let old = self.hosted.model.windows.windows()[i].geometry();
-                let (output, work) = layout::output(&self.outputs, old, self.width, self.height);
                 let layout = &self.outputs.layout;
+                let areas = |rect| layout::output(&self.outputs, rect, self.width, self.height);
+                let work = areas(old).1;
                 self.hosted
                     .model
                     .windows
@@ -414,8 +415,7 @@ impl<'a, 'input> Desktop<'a, 'input> {
                                 s::TITLE_H as u32,
                             )
                         },
-                        output,
-                        work,
+                        areas,
                     );
                 let new = self.hosted.model.windows.windows()[i].geometry();
                 if new != old {
