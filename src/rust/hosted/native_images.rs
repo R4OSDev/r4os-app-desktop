@@ -52,7 +52,7 @@ impl Reads {
         engine: &mut Engine,
         cache: &mut Cache,
         window: usize,
-        key: u32,
+        key: u64,
         bounds: Rect,
         damage: &[Rect],
     ) -> Result<()> {

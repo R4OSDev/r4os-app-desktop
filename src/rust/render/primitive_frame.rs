@@ -15,7 +15,7 @@ use r4os_contract::GfxSampleGrid;
 pub const CAPACITY: usize = 8192;
 #[derive(Clone, Copy)]
 pub struct Command {
-    pub layer: u8,
+    pub layer: u32,
     pub texture: Option<u8>,
     pub content: Content,
     pub source: Rect,
@@ -68,7 +68,7 @@ impl Command {
         }
         Some(self)
     }
-    fn fill(layer: u8, rect: Rect, color: u32) -> Self {
+    fn fill(layer: u32, rect: Rect, color: u32) -> Self {
         Self {
             layer,
             texture: None,
@@ -85,7 +85,7 @@ impl Command {
 }
 #[derive(Clone, Copy)]
 struct Active {
-    layer: u8,
+    layer: u32,
     bounds: Rect,
     first: usize,
 }
@@ -183,7 +183,7 @@ impl Frame {
         self.failure = None;
         Ok(())
     }
-    pub fn begin(&mut self, layer: u8, bounds: Rect) -> Result<()> {
+    pub fn begin(&mut self, layer: u32, bounds: Rect) -> Result<()> {
         if self.active.is_some() {
             return Err(Error::State);
         }

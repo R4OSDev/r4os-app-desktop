@@ -11,6 +11,7 @@ use crate::input::{event::Target, keys::is_text_key};
 use r4os_sdk::{abi::LaunchPolicy, gui::raw as key};
 
 pub enum Action {
+    TaskbarPage(bool),
     None,
     Launch(Launch),
     RunSubmit,
@@ -124,6 +125,8 @@ pub fn activate(state: &mut State<'_>, target: Target) -> Action {
         | Target::VolumeOutput3 => {
             return Action::VolumeOutput(Some(target.raw() - Target::VolumeOutput0.raw()));
         }
+        Target::TaskbarPrevious => return Action::TaskbarPage(false),
+        Target::TaskbarNext => return Action::TaskbarPage(true),
         Target::VolumeOutputPrevious => return Action::VolumePage(-1),
         Target::VolumeOutputNext => return Action::VolumePage(1),
         Target::TaskbarKeyboardLayout => return Action::KeyboardLayout,

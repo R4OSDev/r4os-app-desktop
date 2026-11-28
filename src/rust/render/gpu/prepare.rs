@@ -17,7 +17,12 @@ impl Engine {
         // Source opacity was measured during the existing atlas conversion,
         // never by rescanning pixels in a composition turn. Over preserves
         // an opaque destination; an unproven replacement revokes that proof.
-        let mut opaque = [false; layers::CAPACITY];
+        let mut local = [false; layers::CAPACITY];
+        let mut extra = Vec::new();
+        let opaque: &mut [bool] = if cache.entries().len() <= local.len() { &mut local } else {
+            if !layers::extend(&mut extra, cache.entries().len()) { return false; }
+            &mut extra
+        };
         for command in frame.commands() {
             if command.over {
                 continue;
@@ -103,7 +108,12 @@ impl Engine {
                 return false;
             }
         }
-        let mut visited = [false; layers::CAPACITY];
+        let mut local = [false; layers::CAPACITY];
+        let mut extra = Vec::new();
+        let visited: &mut [bool] = if cache.entries().len() <= local.len() { &mut local } else {
+            if !layers::extend(&mut extra, cache.entries().len()) { return false; }
+            &mut extra
+        };
         for command in cache.commands() {
             let i = command.entry as usize;
             if visited[i] {
@@ -388,7 +398,12 @@ impl Engine {
             deadline,
             software::description(false, false),
         )?;
-        let mut visited = [false; layers::CAPACITY];
+        let mut local = [false; layers::CAPACITY];
+        let mut extra = Vec::new();
+        let visited: &mut [bool] = if cache.entries().len() <= local.len() { &mut local } else {
+            if !layers::extend(&mut extra, cache.entries().len()) { return Err(Error::Limit); }
+            &mut extra
+        };
         for command in cache.commands() {
             let i = command.entry as usize;
             if visited[i] {
@@ -472,8 +487,8 @@ impl Engine {
         check()
     }
     pub(super) fn plan_reuse(&mut self, cache: &Cache, recording: Option<&Frame>) {
-        self.reuse_layers = [false; layers::CAPACITY];
-        self.redraw_regions = [None; layers::CAPACITY];
+        self.reuse_layers.fill(false);
+        self.redraw_regions.fill(None);
         self.atlas_reuse_pending = 0;
         let Some(frame) = recording else {
             return;
@@ -560,7 +575,7 @@ impl Engine {
         frame: &mut Frame,
         damage: Option<Regions>,
     ) -> Result<()> {
-        self.reuse_layers = [false; layers::CAPACITY];
+        self.reuse_layers.fill(false);
         self.capture_retained.fill(false);
         self.capture_replay_damage = damage;
         let Some(changed) = damage else {

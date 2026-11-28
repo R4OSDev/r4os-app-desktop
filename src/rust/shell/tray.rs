@@ -240,7 +240,7 @@ impl Registry {
     pub fn layout(&mut self, spec: Layout) -> bool {
         let right = (spec.system_left - SYSTEM_GAP).max(0);
         let reserve = window_reservation(spec.visible_windows);
-        let left_limit = right.min((spec.window_start + reserve + WINDOW_GAP).max(0));
+        let left_limit = right.min(spec.window_start.saturating_add(reserve).saturating_add(WINDOW_GAP).max(0));
         let capacity = if right <= left_limit {
             0
         } else {
@@ -310,6 +310,46 @@ impl Registry {
         Some(Rect::new(x, (screen_h - taskbar_h - 4 - 22).max(0), w, 22))
     }
 }
+/// Shared geometry for painting, pointer hit testing and page navigation.
+pub struct WindowPage {
+    pub first: usize,
+    pub shown: usize,
+    per_page: usize,
+    total: usize,
+    start: i32,
+    right: i32,
+    pub previous: Rect,
+    pub next: Rect,
+    y: i32,
+    height: i32,
+}
+impl WindowPage {
+    pub fn new(windows: &[crate::windows::window::Window], anchor: usize, start: i32, right: i32, y: i32, height: i32) -> Self {
+        const READABLE: i32 = 76;
+        let total = windows.iter().filter(|w| w.visible()).count();
+        let ordinal = windows.iter().take(anchor).filter(|w| w.visible()).count().min(total.saturating_sub(1));
+        let width = (right - start).max(0);
+        let fit = ((width + WINDOW_GAP) / (READABLE + WINDOW_GAP)).max(1) as usize;
+        let overflow = total > fit;
+        let arrow = if overflow { 20.min(width / 3) } else { 0 };
+        let edge = if overflow { arrow + WINDOW_GAP.min((width - 2 * arrow) / 3) } else { 0 };
+        let per_page = if overflow { ((width - 2 * edge + WINDOW_GAP) / (READABLE + WINDOW_GAP)).max(1) as usize } else { fit };
+        let first = ordinal / per_page * per_page;
+        Self { first, shown: total.saturating_sub(first).min(per_page), per_page, total,
+            start: start + edge, right: right - edge, previous: Rect::new(start, y, arrow, height),
+            next: Rect::new(right - arrow, y, arrow, height), y, height }
+    }
+    pub fn button(&self, ordinal: usize) -> Rect {
+        match ordinal.checked_sub(self.first) {
+            Some(i) if i < self.shown => window_button_rect(self.start, self.right, self.shown, i, self.y, self.height),
+            _ => Rect::ZERO
+        }
+    }
+    pub fn neighbor(&self, forward: bool) -> Option<usize> {
+        if forward { self.first.checked_add(self.per_page).filter(|&i| i < self.total) }
+        else { self.first.checked_sub(self.per_page) }
+    }
+}
 pub fn window_button_width(start: i32, right: i32, count: usize) -> i32 {
     if count == 0 || right <= start {
         return 0;
@@ -340,7 +380,7 @@ fn window_reservation(count: usize) -> i32 {
     if count == 0 {
         0
     } else {
-        count as i32 * MINIMUM_WINDOW_WIDTH + (count as i32 - 1) * WINDOW_GAP
+        i32::try_from(count).unwrap_or(i32::MAX).saturating_mul(MINIMUM_WINDOW_WIDTH + WINDOW_GAP).saturating_sub(WINDOW_GAP)
     }
 }
 pub fn owner_valid(owner: a::ProgramProcessHandle) -> bool {
@@ -396,6 +436,30 @@ mod tests {
         r.tooltip[..4].copy_from_slice(b"test");
         r.icon[0] = 0xff112233;
         r
+    }
+    #[test]
+    fn narrow_taskbar_reaches_all_windows_by_mouse_in_both_directions() {
+        use crate::windows::controller::Controller;
+        let mut wm = Controller::default();
+        assert!(wm.ensure(23));
+        for i in 0..23 { wm.window_mut(i).unwrap().bind_app(i as u32 + 1, c"App"); }
+        let mut first = 0;
+        let mut visited = alloc::vec::Vec::new();
+        loop {
+            let p = WindowPage::new(wm.windows(), first, 162, 555, 452, 24);
+            assert!(p.previous.w > 0 && p.next.w > 0);
+            for i in p.first..p.first+p.shown {
+                let rect = p.button(i);
+                assert!(rect.w >= 76 && rect.x >= p.previous.right() && rect.right() <= p.next.x);
+                visited.push(i);
+            }
+            let Some(next) = p.neighbor(true) else { break; };
+            first = next;
+        }
+        assert_eq!(visited, (0..23).collect::<alloc::vec::Vec<_>>());
+        while first > 0 {
+            first = WindowPage::new(wm.windows(), first, 162, 555, 452, 24).neighbor(false).unwrap();
+        }
     }
     #[test]
     fn original_copied_items_atomic_idempotent_generation_bound_and_bounded() {

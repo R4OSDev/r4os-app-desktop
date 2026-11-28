@@ -19,6 +19,8 @@ impl Target {
     pub fn is_taskbar_window(self) -> bool {
         self.window_index().is_some_and(|i| self == Self::window(i, WindowPart::Taskbar))
     }
+    pub const TaskbarPrevious: Self = Self(182);
+    pub const TaskbarNext: Self = Self(183);
     pub const None: Self = Self(0);
     pub const MenuTerminal: Self = Self(1);
     pub const MenuNotepad: Self = Self(2);

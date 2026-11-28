@@ -127,7 +127,7 @@ fn target_damage(
 ) {
     // Taskbar buttons share their window's action owner, but their hover is
     // painted on the taskbar. Classify that surface before window ownership.
-    if (140..=149).contains(&(target.raw())) || target.is_taskbar_window() || (124..=133).contains(&target.raw()) {
+    if matches!(target, Target::TaskbarPrevious | Target::TaskbarNext) || (140..=149).contains(&target.raw()) || target.is_taskbar_window() || (124..=133).contains(&target.raw()) {
         dirty.invalidate(Rect::new(0, h - s::TASKBAR_H, w, s::TASKBAR_H));
     } else if let Some(i) = Controller::index_for_target(target) {
         let win = &hosted.model.windows.windows()[i];

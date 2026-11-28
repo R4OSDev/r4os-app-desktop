@@ -60,6 +60,7 @@ pub struct State<'a> {
     pub explorer_open: bool,
     pub quick: Option<&'a Bar>,
     pub active: usize,
+    pub anchor: usize,
     pub clock: Option<&'a [u8]>,
     pub keyboard_layout: Option<&'a [u8]>,
     pub volume: View<'a>,
@@ -187,13 +188,25 @@ pub fn paint<F: Fonts>(
         || layout_rect(w, h, clock_width, state.volume.installed).x - tray::WINDOW_GAP,
         |r| r.window_right,
     );
-    let count = state.windows.iter().filter(|w| w.visible()).count();
+    let page = tray::WindowPage::new(state.windows, state.anchor, left, right, top + 4, s::START_H);
+    for (target, rect, glyph, forward) in [
+        (Target::TaskbarPrevious, page.previous, b"<", false),
+        (Target::TaskbarNext, page.next, b">", true),
+    ] {
+        if rect.is_empty() { continue; }
+        let enabled = page.neighbor(forward).is_some();
+        let down = enabled && state.pressed == target;
+        let bg = background(enabled && state.hover == target, down);
+        ui.fill(rect, bg)?;
+        ui.bevel(rect, down)?;
+        ui.text(rect.x + (rect.w - 8) / 2, top + 11, glyph, if enabled { s::TEXT } else { s::TASKBAR_DARK }, bg)?;
+    }
     let mut ordinal = 0;
     for (i, window) in state.windows.iter().enumerate() {
         if !window.visible() {
             continue;
         }
-        let rect = tray::window_button_rect(left, right, count, ordinal, top + 4, s::START_H);
+        let rect = page.button(ordinal);
         ordinal += 1;
         if rect.is_empty() {
             continue;

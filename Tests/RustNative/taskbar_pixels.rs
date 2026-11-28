@@ -73,10 +73,11 @@ fn eight_original_complete_taskbar_canvases_include_tray_alpha_recording_narrow_
         "2140eca47c29af587212268227dfc35b14edf18e43c36f0588cc524bf215183c",
         "f60430a03be060137185c01cf65df91d4d187624639e7b584eb13b2bbbbaa23a",
         "3746d145cbcef840182efca8d145b828cf9a83b862791a5add9e3947aefc90fa",
-        "89d5efc6193c31079cfe44769da47e5c199a49a6eb3adcbb863aed4f1104176d",
+        "5044cd592d11a0372ab67b46d2bb8048d1ba2bb1b614f027e179cba6909b6e0b",
         "bb431f56dae73dc66cdf60862d13d6e89766a0c51235355cc5e77232ab6a26c6",
         "fb79d344ace88a30f2bb17c4ad620532d6bb29cb66fd12d25c426cd49fa2bdbd",
     ];
+    // The narrow viewport (case 5) now has page arrows.
     for (case, expected) in expected.into_iter().enumerate() {
         let (w, h) = if case == 4 {
             (240, 240)
@@ -158,6 +159,7 @@ fn eight_original_complete_taskbar_canvases_include_tray_alpha_recording_narrow_
                 windows: if case == 0 { &[] } else { &windows },
                 explorer_open: case == 7,
                 quick: if case == 0 { None } else { Some(&quick) },
+                anchor: 0,
                 active: if case == 2 { 3 } else { 1 },
                 clock: if case == 0 { None } else { Some(b"12:34") },
                 keyboard_layout: if case == 0 { None } else { Some(b"DE") },
@@ -212,6 +214,6 @@ fn eight_original_complete_taskbar_canvases_include_tray_alpha_recording_narrow_
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect::<alloc::string::String>();
-        assert_eq!(actual, expected, "original taskbar case {case}");
+        assert_eq!(actual, expected, "taskbar case {case}");
     }
 }

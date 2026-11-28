@@ -205,20 +205,16 @@ pub fn target(scene: &Scene<'_>, x: i32, y: i32) -> Target {
         return Target::TaskbarClock;
     }
     let left = quick_launch::taskbar_window_start_x(shell.quick.count());
-    let count = windows.windows().iter().filter(|w| w.visible()).count();
+    let page = tray::WindowPage::new(windows.windows(), windows.taskbar_anchor(), left, shell.tray.window_right, h - s::TASKBAR_H + 4, s::START_H);
+    for (rect, target, forward) in [(page.previous, Target::TaskbarPrevious, false), (page.next, Target::TaskbarNext, true)] {
+        if rect.contains(x, y) { return if page.neighbor(forward).is_some() { target } else { Target::None }; }
+    }
     let mut ordinal = 0;
     for (i, win) in windows.windows().iter().enumerate() {
         if !win.visible() {
             continue;
         }
-        let r = tray::window_button_rect(
-            left,
-            shell.tray.window_right,
-            count,
-            ordinal,
-            h - s::TASKBAR_H + 4,
-            s::START_H,
-        );
+        let r = page.button(ordinal);
         ordinal += 1;
         if r.contains(x, y) {
             return Controller::taskbar_target(i);

@@ -116,14 +116,14 @@ pub struct Engine {
     target_damage: [Regions; 3],
     sources: Vec<Source>,
     snapshot: Vec<Command>,
-    snapshot_images: [g::R4GfxResource; layers::CAPACITY],
+    snapshot_images: Vec<g::R4GfxResource>,
     snapshot_assets: [u64; primitive_assets::TEXTURE_CAPACITY],
     atlas_reuse_pending: u64,
     pub atlas_reused_layers: u64,
-    reuse_layers: [bool; layers::CAPACITY],
-    capture_retained: [bool; layers::CAPACITY],
+    reuse_layers: Vec<bool>,
+    capture_retained: Vec<bool>,
     capture_replay_damage: Option<Regions>,
-    redraw_regions: [Option<Rect>; layers::CAPACITY],
+    redraw_regions: Vec<Option<Rect>>,
     batch_enabled: bool,
     grid_enabled: bool,
     pub immediate_work: bool,
@@ -141,6 +141,12 @@ pub struct Engine {
     pub linear_frames: u64,
 }
 impl Engine {
+    pub fn reserve_layers(&mut self, n: usize) -> Result<()> {
+        if layers::extend(&mut self.sources, n) && layers::extend(&mut self.snapshot_images, n)
+            && layers::extend(&mut self.reuse_layers, n) && layers::extend(&mut self.capture_retained, n)
+            && layers::extend(&mut self.redraw_regions, n) && layers::extend(&mut self.resources.layers, n)
+            && self.jobs.reserve_layers(n) { Ok(()) } else { Err(Error::Limit) }
+    }
     pub const ADMISSION_LIMIT: usize = 64;
     pub const ADMISSION_NS: u64 = 250_000;
     pub fn new() -> Result<Self> {
@@ -193,14 +199,14 @@ impl Engine {
             target_damage: [Regions::default(); 3],
             sources,
             snapshot: Vec::new(),
-            snapshot_images: [g::R4GfxResource::default(); layers::CAPACITY],
+            snapshot_images: alloc::vec![g::R4GfxResource::default(); layers::CAPACITY],
             snapshot_assets: [0; primitive_assets::TEXTURE_CAPACITY],
             atlas_reuse_pending: 0,
             atlas_reused_layers: 0,
-            reuse_layers: [false; layers::CAPACITY],
-            capture_retained: [false; layers::CAPACITY],
+            reuse_layers: alloc::vec![false; layers::CAPACITY],
+            capture_retained: alloc::vec![false; layers::CAPACITY],
             capture_replay_damage: None,
-            redraw_regions: [None; layers::CAPACITY],
+            redraw_regions: alloc::vec![None; layers::CAPACITY],
             batch_enabled: false,
             grid_enabled: false,
             immediate_work: false,

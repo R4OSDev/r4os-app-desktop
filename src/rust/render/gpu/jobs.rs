@@ -31,12 +31,15 @@ pub struct Jobs {
     pub last: Option<usize>,
     pub stage: Option<usize>,
     pub depth: usize,
-    external: [Option<usize>; CAPACITY],
-    layer_writes: [Option<usize>; CAPACITY],
+    external: Vec<Option<usize>>,
+    layer_writes: Vec<Option<usize>>,
     pub retirement_epoch: u64,
     pub uploaded_bytes: u64,
 }
 impl Jobs {
+    pub(super) fn reserve_layers(&mut self, n: usize) -> bool {
+        crate::render::layers::extend(&mut self.external, n) && crate::render::layers::extend(&mut self.layer_writes, n)
+    }
     pub fn new() -> Result<Self> {
         let mut slots = Vec::new();
         slots
@@ -48,8 +51,8 @@ impl Jobs {
             last: None,
             stage: None,
             depth: 0,
-            external: [None; CAPACITY],
-            layer_writes: [None; CAPACITY],
+            external: alloc::vec![None; CAPACITY],
+            layer_writes: alloc::vec![None; CAPACITY],
             retirement_epoch: 0,
             uploaded_bytes: 0,
         })
@@ -147,7 +150,7 @@ impl Jobs {
         Ok(())
     }
     pub fn mark_external(&mut self, layer: usize, index: usize) -> Result<()> {
-        if layer >= CAPACITY || self.job(index).is_none() {
+        if layer >= self.external.len() || self.job(index).is_none() {
             return Err(Error::State);
         }
         if self
@@ -233,7 +236,7 @@ impl Jobs {
         if !self.physically_retired() {
             return Err(Error::Busy);
         }
-        for index in self.external.into_iter().flatten() {
+        for index in self.external.iter().copied().flatten() {
             let job = self.slots[index].as_mut().ok_or(Error::State)?;
             if job.external_taken {
                 return Err(Error::Busy);

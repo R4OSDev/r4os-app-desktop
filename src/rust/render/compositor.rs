@@ -132,7 +132,7 @@ pub(crate) trait Capture {
     }
     fn paint(
         &mut self,
-        key: u32,
+        key: u64,
         bounds: Rect,
         damage: Rect,
         paint: impl FnOnce(&mut Painter<'_, '_>) -> Result<()>,
@@ -140,7 +140,7 @@ pub(crate) trait Capture {
     /// An actual opaque base fill, distinct from a compositing-background hint.
     fn paint_filled(
         &mut self,
-        key: u32,
+        key: u64,
         bounds: Rect,
         damage: Rect,
         rgb: u32,
@@ -153,7 +153,7 @@ pub(crate) trait Capture {
     }
     fn paint_over_solid(
         &mut self,
-        key: u32,
+        key: u64,
         bounds: Rect,
         damage: Rect,
         _background: u32,
@@ -161,7 +161,7 @@ pub(crate) trait Capture {
     ) -> Result<bool> {
         self.paint(key, bounds, damage, paint)
     }
-    fn external(&mut self, window: usize, key: u32, bounds: Rect, damage: &[Rect]) -> Result<()>;
+    fn external(&mut self, window: usize, key: u64, bounds: Rect, damage: &[Rect]) -> Result<()>;
 }
 struct CpuCapture<'o, 'f, 's> {
     capture: software::Capture<'o, 'f>,
@@ -179,7 +179,7 @@ impl Capture for CpuCapture<'_, '_, '_> {
     }
     fn paint(
         &mut self,
-        key: u32,
+        key: u64,
         bounds: Rect,
         damage: Rect,
         paint: impl FnOnce(&mut Painter<'_, '_>) -> Result<()>,
@@ -188,7 +188,7 @@ impl Capture for CpuCapture<'_, '_, '_> {
     }
     fn paint_filled(
         &mut self,
-        key: u32,
+        key: u64,
         bounds: Rect,
         damage: Rect,
         rgb: u32,
@@ -196,16 +196,41 @@ impl Capture for CpuCapture<'_, '_, '_> {
     ) -> Result<bool> {
         self.capture.paint_filled(key, bounds, damage, rgb, paint)
     }
-    fn external(&mut self, window: usize, key: u32, bounds: Rect, damage: &[Rect]) -> Result<()> {
+    fn external(&mut self, window: usize, key: u64, bounds: Rect, damage: &[Rect]) -> Result<()> {
         if let Some(frame) = self.external.get_mut(window).and_then(Option::take) {
             self.capture.external(key, bounds, damage, frame)?;
         }
         Ok(())
     }
 }
+/// Compose one layer at a time into the same back buffer under cache pressure.
+/// Presentation still happens only after the complete ordered traversal.
+struct Stream<'a, 'pixels, 'f, C> {
+    owner: &'a mut software::Owner,
+    target: &'a mut CpuScene<'pixels>,
+    colors: &'a C,
+    external: &'a mut [Option<&'f mut dyn ExternalFrame>],
+    stats: software::Stats,
+}
+impl<C: Colors> Capture for Stream<'_, '_, '_, C> {
+    fn paint(&mut self, key: u64, bounds: Rect, damage: Rect, paint: impl FnOnce(&mut Painter<'_, '_>) -> Result<()>) -> Result<bool> {
+        let mut pass = self.owner.capture(self.target.full_rect())?;
+        let result = pass.paint(key, bounds, damage, paint)?;
+        self.stats.add(pass.finish(self.colors, self.target)?);
+        Ok(result)
+    }
+    fn external(&mut self, window: usize, key: u64, bounds: Rect, damage: &[Rect]) -> Result<()> {
+        if let Some(frame) = self.external.get_mut(window).and_then(Option::take) {
+            let mut pass = self.owner.capture(self.target.full_rect())?;
+            pass.external(key, bounds, damage, frame)?;
+            self.stats.add(pass.finish(self.colors, self.target)?);
+        }
+        Ok(())
+    }
+}
 fn layer<F: Fonts>(
     capture: &mut impl Capture,
-    key: u32,
+    key: u64,
     bounds: Rect,
     damage: Rect,
     cache: &mut Cache,
@@ -219,7 +244,7 @@ fn layer<F: Fonts>(
 }
 fn layer_with_background<F: Fonts>(
     capture: &mut impl Capture,
-    key: u32,
+    key: u64,
     bounds: Rect,
     damage: Rect,
     cache: &mut Cache,
@@ -246,23 +271,20 @@ fn contains(outer: Rect, inner: Rect) -> bool {
         && outer.right() >= inner.right()
         && outer.bottom() >= inner.bottom()
 }
-pub fn covered_by_higher(windows: &[Window], index: usize, active: usize, damage: Rect) -> bool {
-    let Some(win) = windows.get(index) else {
-        return false;
-    };
-    if !win.visible() || win.minimized() || index == active {
-        return false;
-    }
-    let Some(area) = intersect(win.frame_surface().rect, damage) else {
-        return false;
-    };
-    windows.iter().enumerate().any(|(i, w)| {
-        i != index
-            && (i == active || i >= index)
-            && w.visible()
-            && !w.minimized()
-            && contains(w.frame_surface().rect, area)
+fn covered_in_stack(windows: &[Window], index: usize, stack: impl Iterator<Item=usize>, damage: Rect) -> bool {
+    let Some(win) = windows.get(index) else { return false; };
+    if !win.visible() || win.minimized() { return false; }
+    let Some(area) = intersect(win.frame_surface().rect, damage) else { return false; };
+    stack.take_while(|&i| i != index).any(|i| {
+        let above = &windows[i];
+        above.visible() && !above.minimized() && contains(above.frame_surface().rect, area)
     })
+}
+#[cfg(test)]
+fn covered_by_higher(windows: &[Window], index: usize, active: usize, damage: Rect) -> bool {
+    let stack = (0..windows.len()).filter(|&i| i != active)
+        .chain(core::iter::once(active).filter(|&i| i < windows.len())).rev();
+    covered_in_stack(windows, index, stack, damage)
 }
 fn menu_bounds(scene: &Scene<'_>) -> Rect {
     let shell = &scene.shell;
@@ -318,8 +340,16 @@ pub unsafe fn compose<'frames>(
     shapes: &mut impl Shapes,
     raster_complete: impl FnOnce(),
 ) -> Result<Completed> {
+    owner.reserve_layers(super::layers::scene_layers(scene.hosted.windows.windows()))?;
     let external = external.as_mut();
     let is_external: alloc::vec::Vec<_> = external.iter().map(Option::is_some).collect();
+    let screen = target.full_rect();
+    if owner.stream_scene(scene.hosted.windows.windows(), screen, damage.len()) {
+        let mut stream = Stream { owner, target, colors, external, stats: Default::default() };
+        let cull = unsafe { draw(&mut stream, screen, is_external, scene, damage, cache, fonts, icons, shapes) }?;
+        raster_complete();
+        return Ok(Completed { cull, composition: stream.stats });
+    }
     let mut capture = CpuCapture {
         capture: owner.capture(target.full_rect())?,
         external,
@@ -477,7 +507,7 @@ pub(crate) unsafe fn draw(
                 }
                 layer_with_background(
                     capture,
-                    32 + i as u32,
+                    32 + i as u64,
                     bounds,
                     d,
                     cache,
@@ -500,10 +530,7 @@ pub(crate) unsafe fn draw(
                 )?;
             }
         }
-        for i in (0..windows.len())
-            .filter(|&i| i != active)
-            .chain(core::iter::once(active).filter(|&i| i < windows.len()))
-        {
+        for i in hosted.windows.stack() {
             let window = &windows[i];
             let bounds = window.frame_surface().rect;
             let mut external_regions = [Rect::ZERO; MAX_DAMAGE_REGIONS];
@@ -512,7 +539,7 @@ pub(crate) unsafe fn draw(
                 if !window.visible()
                     || window.minimized()
                     || !d.intersects(bounds)
-                    || covered_by_higher(windows, i, active, d)
+                    || covered_in_stack(windows, i, hosted.windows.stack().rev(), d)
                 {
                     continue;
                 }
@@ -540,7 +567,7 @@ pub(crate) unsafe fn draw(
                 }
                 layer(
                     capture,
-                    64 + i as u32,
+                    super::layers::window_key(i, false),
                     bounds,
                     d,
                     cache,
@@ -584,7 +611,7 @@ pub(crate) unsafe fn draw(
             if n != 0 {
                 capture.external(
                     i,
-                    80 + i as u32,
+                    super::layers::window_key(i, true),
                     window.client_surface().rect,
                     &external_regions[..n],
                 )?;
@@ -610,6 +637,7 @@ pub(crate) unsafe fn draw(
                                 }),
                                 quick: Some(shell.quick),
                                 active,
+                                anchor: hosted.windows.taskbar_anchor(),
                                 clock: if shell.config.taskbar_clock {
                                     shell.clock
                                 } else {

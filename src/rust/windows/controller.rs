@@ -84,6 +84,8 @@ impl Pointer {
 pub struct Controller {
     windows: Slots<Window>,
     active: usize,
+    order: alloc::vec::Vec<usize>,
+    taskbar_anchor: Option<(usize, window::WindowId)>,
     keyboard_focus: Target,
     pointer: Option<Pointer>,
 }
@@ -93,6 +95,8 @@ impl Default for Controller {
         Self {
             windows,
             active: 0,
+            order: (0..INITIAL).collect(),
+            taskbar_anchor: None,
             keyboard_focus: Target::None,
             pointer: None,
         }
@@ -115,7 +119,23 @@ impl Controller {
         window
     }
     pub fn ensure(&mut self, len: usize) -> bool {
-        self.windows.ensure_with(len, Self::empty_window)
+        if len <= self.windows.len() { return true; }
+        if self.order.try_reserve(len - self.order.len()).is_err() ||
+            !self.windows.ensure_with(len, Self::empty_window) { return false; }
+        self.order.extend(self.order.len()..len);
+        true
+    }
+    /// Bottom to top. Inactive windows keep their relative order.
+    pub fn stack(&self) -> impl DoubleEndedIterator<Item=usize> + '_ {
+        self.order.iter().copied().filter(|&i| i != self.active)
+            .chain(core::iter::once(self.active))
+    }
+    pub fn taskbar_anchor(&self) -> usize {
+        self.taskbar_anchor.filter(|(i, id)| self.windows.get(*i).and_then(Window::id) == Some(*id))
+            .map_or(self.active, |(i, _)| i)
+    }
+    pub fn show_taskbar_page(&mut self, first: usize) {
+        self.taskbar_anchor = self.windows.get(first).and_then(Window::id).map(|id| (first, id));
     }
     pub fn target_owner(&self, target: Target) -> Option<window::WindowId> {
         self.windows.get(Self::index_for_target(target)?).and_then(Window::id)
@@ -169,8 +189,10 @@ impl Controller {
         }
     }
     pub fn target_at(&self, x: i32, y: i32) -> Option<Target> {
-        window::topmost_at(&self.windows, self.active, x, y)
-            .map(|index| self.target_for_window(index, x, y))
+        self.stack().rev().find(|&i| {
+            let win = &self.windows[i];
+            win.visible() && !win.minimized() && win.frame_surface().rect.contains(x, y)
+        }).map(|index| self.target_for_window(index, x, y))
     }
     pub fn active_target_at(&self, x: i32, y: i32) -> Target {
         let win = &self.windows[self.active];
@@ -187,8 +209,12 @@ impl Controller {
         self.bound_gui(index) && self.windows[index].visible() && !self.windows[index].minimized()
     }
     fn activate(&mut self, index: usize, announce_same: bool, change: &mut Changes) {
+        self.taskbar_anchor = None;
         let previous = self.active;
         if previous != index {
+            if let Some(at) = self.order.iter().position(|&i| i == previous) {
+                self.order[at..].rotate_left(1);
+            }
             change.full_damage |=
                 self.windows[index].fullscreen() || self.windows[previous].fullscreen();
             if self.bound_gui(previous) {
@@ -221,11 +247,8 @@ impl Controller {
         change
     }
     fn focus_first(&mut self, change: &mut Changes) {
-        if let Some(index) = self
-            .windows
-            .iter()
-            .position(|win| win.visible() && !win.minimized())
-        {
+        let next = self.stack().rev().find(|&i| self.windows[i].visible() && !self.windows[i].minimized());
+        if let Some(index) = next {
             self.activate(index, false, change);
             self.keyboard_focus = Self::window_target(index);
             change.focus_mirror = Some(index);
@@ -242,11 +265,7 @@ impl Controller {
             let index =
                 (self.active + if previous { self.windows.len() - step } else { step }) % self.windows.len();
             if self.windows[index].visible() {
-                // The original keyboard cycle restores minimized windows, but
-                // leaves WINSVC focus publication to its normal reconciliation.
-                let mut change = self.focus_or_restore(index);
-                change.focus_mirror = None;
-                return change;
+                return self.focus_or_restore(index);
             }
         }
         Changes::default()
@@ -508,6 +527,29 @@ mod tests {
     use super::*;
     const AREA: Rect = Rect::new(0, 0, 1280, 684);
     #[test]
+    fn stacking_survives_focus_changes_and_taskbar_pages() {
+        let mut wm = Controller::default();
+        assert!(wm.ensure(23));
+        for i in 0..23 {
+            let w = wm.window_mut(i).unwrap();
+            w.bind_app(i as u32 + 1, c"App");
+            w.set_normal(Rect::new(50, 50, 240, 160));
+        }
+        wm.focus_or_restore(19);
+        wm.focus_or_restore(1);
+        wm.focus_or_restore(9);
+        assert_eq!(wm.target_at(130, 120), Some(Controller::window_target(9)));
+        wm.minimize(9);
+        assert_eq!(wm.target_at(130, 120), Some(Controller::window_target(1)));
+        wm.minimize(1);
+        assert_eq!(wm.target_at(130, 120), Some(Controller::window_target(19)));
+        wm.show_taskbar_page(17);
+        assert_eq!(wm.taskbar_anchor(), 17);
+        assert_eq!(wm.active(), 19);
+        wm.focus_or_restore(3);
+        assert_eq!(wm.taskbar_anchor(), 3);
+    }
+    #[test]
     fn growth_keeps_routing_and_damage_for_high_indices() {
         let mut windows = Controller::default();
         assert!(windows.ensure(70));
@@ -539,7 +581,7 @@ mod tests {
         assert_eq!(windows.active(), 2);
         assert!(!windows.windows()[2].minimized());
         assert_eq!(cycled.focus_gained, Some(2));
-        assert_eq!(cycled.focus_mirror, None);
+        assert_eq!(cycled.focus_mirror, Some(2));
         assert!(windows.close_unbound(2).is_none());
         windows.window_mut(2).unwrap().unbind_instance();
         let closing = windows.windows()[2].geometry();

@@ -4,7 +4,7 @@
 use crate::windows::slots::Slots;
 use super::{
     geometry::Rect,
-    layers::{CAPACITY, Cache, Command, Entry, Mode},
+    layers::{Cache, Command, Entry, Mode},
     painter::Painter,
     pixels::PixelBytes,
     primitive_assets::{Error, Result},
@@ -16,6 +16,7 @@ use alloc::{
     alloc::{Layout, alloc_zeroed},
     boxed::Box,
 };
+use alloc::vec::Vec;
 use r4gfx as g;
 
 mod sealed {
@@ -51,7 +52,7 @@ struct External<'a> {
 }
 pub struct Capture<'owner, 'frame> {
     owner: &'owner mut Owner,
-    external: [Option<External<'frame>>; CAPACITY],
+    external: Vec<Option<External<'frame>>>,
     count: usize,
     consumed: bool,
     finished: bool,
@@ -61,7 +62,7 @@ impl Capture<'_, '_> {
     pub(crate) fn place_window(&mut self, index: usize, source: Option<WindowPixels>, bounds: Rect, damage: Rect) -> Result<bool> {
         if !self.owner.windows.ensure(index + 1) { return Ok(false); }
         if source.is_some() && self.owner.windows[index] == source &&
-            self.owner.cache.place(64 + index as u32, bounds, damage)? {
+            self.owner.cache.place(super::layers::window_key(index, false), bounds, damage)? {
             self.owner.window_reuses = self.owner.window_reuses.saturating_add(1);
             return Ok(true);
         }
@@ -87,7 +88,7 @@ impl Capture<'_, '_> {
     }
     pub fn paint(
         &mut self,
-        key: u32,
+        key: u64,
         bounds: Rect,
         damage: Rect,
         paint: impl FnOnce(&mut Painter<'_, '_>) -> Result<()>,
@@ -98,7 +99,7 @@ impl Capture<'_, '_> {
     }
     pub(crate) fn paint_filled(
         &mut self,
-        key: u32,
+        key: u64,
         bounds: Rect,
         damage: Rect,
         rgb: u32,
@@ -112,7 +113,7 @@ impl Capture<'_, '_> {
 impl<'o, 'f> Capture<'o, 'f> {
     pub fn external(
         &mut self,
-        key: u32,
+        key: u64,
         bounds: Rect,
         damages: &[Rect],
         frame: &'f mut dyn ExternalFrame,
@@ -123,7 +124,7 @@ impl<'o, 'f> Capture<'o, 'f> {
     }
     fn external_inner(
         &mut self,
-        key: u32,
+        key: u64,
         bounds: Rect,
         damages: &[Rect],
         frame: &'f mut dyn ExternalFrame,
@@ -131,9 +132,7 @@ impl<'o, 'f> Capture<'o, 'f> {
         if self.failed {
             return Err(Error::State);
         }
-        if self.count == CAPACITY {
-            return Err(Error::Capacity);
-        }
+        self.external.try_reserve(1).map_err(|_| Error::OutOfMemory)?;
         let source = frame.cpu_image().ok_or(Error::State)?;
         if source.image.width != bounds.w as u32 || source.image.height != bounds.h as u32 {
             return Err(Error::Invalid);
@@ -158,7 +157,7 @@ impl<'o, 'f> Capture<'o, 'f> {
         if !frame.begin_read() {
             return Err(Error::State);
         }
-        self.external[self.count] = Some(External { index, frame });
+        self.external.push(Some(External { index, frame }));
         self.count += 1;
         Ok(())
     }
@@ -210,7 +209,7 @@ pub struct Stats {
     pub write_bytes: u64,
 }
 impl Stats {
-    fn add(&mut self, other: Self) {
+    pub(super) fn add(&mut self, other: Self) {
         self.commands = self.commands.saturating_add(other.commands);
         self.pixels = self.pixels.saturating_add(other.pixels);
         self.direct_pixels = self.direct_pixels.saturating_add(other.direct_pixels);
@@ -286,6 +285,21 @@ pub struct Owner {
     pub stats: Stats,
 }
 impl Owner {
+    pub(super) fn stream_scene(&self, windows: &[crate::windows::window::Window], screen: Rect, regions: usize) -> bool {
+        let mut count = 0usize;
+        let mut pixels = 0u64;
+        for w in windows.iter().filter(|w| w.visible() && !w.minimized()) {
+            if let Some(r) = intersect(w.frame_surface().rect, screen) {
+                count += 1;
+                pixels = pixels.saturating_add(r.area());
+            }
+        }
+        // The normal pass retains all layers. Stream in order when either the
+        // raster budget or the CPU tile index cannot hold that complete pass.
+        pixels.saturating_mul(4) > self.cache.budget() as u64 / 2 ||
+            count > 0 && (48 + 2 * count).saturating_mul(regions) > super::tiles::CAPACITY
+    }
+    pub fn reserve_layers(&mut self, len: usize) -> Result<()> { self.cache.reserve_layers(len) }
     pub fn new(budget: usize) -> Result<Self> {
         Ok(Self {
             windows: Slots::default(),
@@ -308,7 +322,7 @@ impl Owner {
         self.begin(bounds)?;
         Ok(Capture {
             owner: self,
-            external: core::array::from_fn(|_| None),
+            external: Vec::new(),
             count: 0,
             consumed: false,
             finished: false,

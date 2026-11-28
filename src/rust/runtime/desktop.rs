@@ -1490,6 +1490,17 @@ impl<'a, 'input> Desktop<'a, 'input> {
                 self.shell.audio.select(id);
                 self.bar();
             }
+            Action::TaskbarPage(forward) => {
+                let windows = &self.hosted.model.windows;
+                let left = shell::quick_launch::taskbar_window_start_x(self.shell.quick.count());
+                let page = shell::tray::WindowPage::new(windows.windows(), windows.taskbar_anchor(), left,
+                    self.tray.registry().window_right, 0, shell::style::START_H);
+                if let Some(index) = page.neighbor(forward).and_then(|ordinal|
+                    windows.windows().iter().enumerate().filter(|(_, w)| w.visible()).nth(ordinal).map(|(i, _)| i)) {
+                    self.hosted.model.windows.show_taskbar_page(index);
+                    self.bar();
+                }
+            }
             Action::VolumePage(step) => {
                 self.shell.audio.change_page(step > 0);
             }

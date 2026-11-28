@@ -11,9 +11,22 @@ use super::{
 use alloc::vec::Vec;
 pub const CAPACITY: usize = 64;
 pub const COMMAND_CAPACITY: usize = CAPACITY * MAX_DAMAGE_REGIONS;
+/// Shell and icon keys occupy 1..64. Each routing index owns a distinct
+/// content and external-image key. The cached pixels also carry their producer.
+pub fn window_key(i: usize, external: bool) -> u64 { 64 + (i as u64 * 2) + u64::from(external) }
+pub fn scene_layers(windows: &[crate::windows::window::Window]) -> usize {
+    let visible = windows.iter().filter(|w| w.visible() && !w.minimized()).count();
+    CAPACITY.max(48usize.saturating_add(visible.saturating_mul(2)))
+}
+pub(super) fn extend<T: Default>(entries: &mut Vec<T>, len: usize) -> bool {
+    if len <= entries.len() { return true; }
+    if entries.try_reserve(len - entries.len()).is_err() { return false; }
+    entries.resize_with(len, T::default);
+    true
+}
 #[derive(Default)]
 pub struct Entry {
-    pub key: u32,
+    pub key: u64,
     pixels: Vec<u32>,
     pub bounds: Rect,
     pub capture_bounds: Rect,
@@ -34,7 +47,7 @@ impl Entry {
 }
 #[derive(Clone, Copy)]
 pub struct Command {
-    pub entry: u8,
+    pub entry: u32,
     pub scissor: Rect,
 }
 #[derive(Clone, Copy)]
@@ -45,8 +58,8 @@ pub enum Mode {
 }
 pub struct Replay<'a> {
     pub commands: &'a [Primitive],
-    pub reusable: &'a [bool; CAPACITY],
-    pub retained: &'a [bool; CAPACITY],
+    pub reusable: &'a [bool],
+    pub retained: &'a [bool],
     pub changed: Option<Regions>,
 }
 
@@ -108,6 +121,34 @@ impl Cache {
             reused_captures: 0,
         })
     }
+    pub fn reserve_layers(&mut self, len: usize) -> Result<()> {
+        if len > u32::MAX as usize || !extend(&mut self.entries, len) { return Err(Error::OutOfMemory); }
+        Ok(())
+    }
+    pub fn budget(&self) -> usize { self.budget }
+    /// A different scene may have filled the budget with closed or covered
+    /// windows. Entries already referenced by this transaction stay resident.
+    fn reclaim(&mut self, needed: usize, protect: Option<usize>) {
+        while self.reserved.saturating_add(needed) > self.budget {
+            let Some(i) = self.entries.iter().enumerate()
+                .filter(|(i, e)| Some(*i) != protect && e.frame != self.frame && !e.pixels.is_empty())
+                .min_by_key(|(_, e)| e.frame).map(|(i, _)| i) else { break; };
+            self.reserved -= self.entries[i].pixels.len() * 4;
+            self.entries[i] = Entry::default();
+        }
+    }
+    fn slot(&mut self, key: u64) -> Result<usize> {
+        if let Some(i) = self.entries.iter().position(|e| e.key == key) { return Ok(i); }
+        if let Some(i) = self.entries.iter().position(|e| e.key == 0) { return Ok(i); }
+        let (i, _) = self.entries.iter().enumerate().filter(|(_, e)| e.frame != self.frame)
+            .min_by_key(|(_, e)| e.frame).ok_or(Error::Capacity)?;
+        self.reserved -= self.entries[i].pixels.len() * 4;
+        self.entries[i] = Entry::default();
+        Ok(i)
+    }
+    fn reserve_command(&mut self) -> Result<()> {
+        self.commands.try_reserve(1).map_err(|_| Error::OutOfMemory)
+    }
     pub fn entries(&self) -> &[Entry] {
         &self.entries
     }
@@ -122,6 +163,7 @@ impl Cache {
             return Err(Error::State);
         }
         let mut out = Self::new(self.budget)?;
+        out.reserve_layers(self.entries.len())?;
         for (to, from) in out.entries.iter_mut().zip(&self.entries) {
             *to = Entry {
                 key: from.key,
@@ -175,14 +217,15 @@ impl Cache {
     /// with the GPU transaction and matching window owner, never this cache.
     pub fn external_native(
         &mut self,
-        key: u32,
+        key: u64,
         bounds: Rect,
         damage: Rect,
     ) -> Result<Option<usize>> {
         if !self.collecting || self.failure.is_some() {
             return Err(Error::State);
         }
-        if key == 0 || self.commands.len() == COMMAND_CAPACITY {
+        self.reserve_command()?;
+        if key == 0 {
             return Err(Error::Capacity);
         }
         let Some(logical) = intersect(self.logical, bounds).and_then(|r| intersect(r, damage))
@@ -201,12 +244,7 @@ impl Cache {
         }) else {
             return Ok(None);
         };
-        let index = self
-            .entries
-            .iter()
-            .position(|e| e.key == key)
-            .or_else(|| self.entries.iter().position(|e| e.key == 0))
-            .ok_or(Error::Capacity)?;
+        let index = self.slot(key)?;
         let entry = &mut self.entries[index];
         if entry.frame == self.frame
             && (!entry.external || entry.bounds != raster || entry.capture_bounds != bounds)
@@ -225,7 +263,7 @@ impl Cache {
         entry.initialized = true;
         entry.external = true;
         self.commands.push(Command {
-            entry: index as u8,
+            entry: index as u32,
             scissor,
         });
         Ok(Some(index))
@@ -234,6 +272,7 @@ impl Cache {
         !self.collecting && self.failure.is_none() && self.view.is_none()
     }
     pub(crate) fn reserve_workspace(&mut self, bytes: usize) -> Result<()> {
+        self.reclaim(bytes, None);
         if bytes > self.budget || self.reserved > self.budget - bytes {
             return Err(Error::OutOfMemory);
         }
@@ -245,26 +284,22 @@ impl Cache {
     }
     pub(crate) fn external_cpu(
         &mut self,
-        key: u32,
+        key: u64,
         bounds: Rect,
         damage: Rect,
     ) -> Result<Option<usize>> {
         if !self.collecting || self.failure.is_some() || self.view.is_some() {
             return Err(Error::State);
         }
-        if key == 0 || self.commands.len() == COMMAND_CAPACITY {
+        self.reserve_command()?;
+        if key == 0 {
             return Err(Error::Capacity);
         }
         let Some(scissor) = intersect(self.screen, bounds).and_then(|clip| intersect(clip, damage))
         else {
             return Ok(None);
         };
-        let index = self
-            .entries
-            .iter()
-            .position(|e| e.key == key)
-            .or_else(|| self.entries.iter().position(|e| e.key == 0))
-            .ok_or(Error::Capacity)?;
+        let index = self.slot(key)?;
         let entry = &mut self.entries[index];
         if entry.frame == self.frame && (!entry.external || entry.bounds != bounds) {
             return Err(Error::State);
@@ -281,7 +316,7 @@ impl Cache {
         entry.initialized = true;
         entry.external = true;
         self.commands.push(Command {
-            entry: index as u8,
+            entry: index as u32,
             scissor,
         });
         Ok(Some(index))
@@ -393,13 +428,11 @@ impl Cache {
     }
     /// Reposition an entire resident 1:1 CPU layer. The caller proves that
     /// its source is unchanged. The command still clips to current damage.
-    pub(crate) fn place(&mut self, key: u32, bounds: Rect, damage: Rect) -> Result<bool> {
+    pub(crate) fn place(&mut self, key: u64, bounds: Rect, damage: Rect) -> Result<bool> {
         if !self.collecting || self.failure.is_some() || self.view.is_some() {
             return Err(Error::State);
         }
-        if self.commands.len() == COMMAND_CAPACITY {
-            return Err(Error::Capacity);
-        }
+        self.reserve_command()?;
         if intersect(self.screen, bounds) != Some(bounds) {
             return Ok(false);
         }
@@ -414,13 +447,13 @@ impl Cache {
         e.bounds = bounds;
         e.capture_bounds = bounds;
         e.frame = self.frame;
-        self.commands.push(Command { entry: index as u8, scissor });
+        self.commands.push(Command { entry: index as u32, scissor });
         self.reused_captures = self.reused_captures.saturating_add(1);
         Ok(true)
     }
     pub fn paint(
         &mut self,
-        key: u32,
+        key: u64,
         bounds: Rect,
         damage: Rect,
         recording: Option<&mut Frame>,
@@ -431,7 +464,7 @@ impl Cache {
     }
     pub(crate) fn paint_over_solid(
         &mut self,
-        key: u32,
+        key: u64,
         bounds: Rect,
         damage: Rect,
         mut recording: Option<&mut Frame>,
@@ -461,7 +494,7 @@ impl Cache {
     /// before the content closure, so the transparent clear is redundant.
     pub(crate) fn paint_filled(
         &mut self,
-        key: u32,
+        key: u64,
         bounds: Rect,
         damage: Rect,
         rgb: u32,
@@ -475,7 +508,7 @@ impl Cache {
     }
     fn paint_inner(
         &mut self,
-        key: u32,
+        key: u64,
         bounds: Rect,
         damage: Rect,
         mut recording: Option<&mut Frame>,
@@ -487,7 +520,8 @@ impl Cache {
         if !self.collecting || self.failure.is_some() {
             return Err(Error::State);
         }
-        if key == 0 || self.commands.len() == COMMAND_CAPACITY {
+        self.reserve_command()?;
+        if key == 0 {
             return Err(Error::Capacity);
         }
         let Some(clipped) = intersect(self.logical, bounds) else {
@@ -508,13 +542,14 @@ impl Cache {
         } else {
             (clipped, logical_scissor)
         };
-        let index = self
-            .entries
-            .iter()
-            .position(|e| e.key == key)
-            .or_else(|| self.entries.iter().position(|e| e.key == 0))
-            .ok_or(Error::Capacity)?;
+        let index = self.slot(key)?;
         let mirror = recording.as_ref().is_none_or(|r| r.mirror());
+        if mirror {
+            let length = CpuScene::required_bytes(clipped.w, clipped.h).ok_or(Error::Bounds)?;
+            let mut needed = if self.entries[index].pixels.len() < length / 4 { length } else { 0 };
+            if self.scratch.len() < length / 4 { needed = needed.saturating_add(length); }
+            self.reclaim(needed, Some(index));
+        }
         let entry = &mut self.entries[index];
         if entry.external {
             return Err(Error::State);
@@ -549,7 +584,7 @@ impl Cache {
                 }
                 entry.frame = self.frame;
                 self.commands.push(Command {
-                    entry: index as u8,
+                    entry: index as u32,
                     scissor,
                 });
                 self.reused_captures = self.reused_captures.saturating_add(1);
@@ -674,7 +709,7 @@ impl Cache {
             )?;
         }
         if let Some(recording) = recording.as_deref_mut() {
-            recording.begin(index as u8, clipped)?;
+            recording.begin(index as u32, clipped)?;
         }
         let patch_start = recording.as_ref().map_or(0, |r| r.commands().len());
         let mut scene = if mirror {
@@ -737,7 +772,7 @@ impl Cache {
                 }
                 entry.frame = self.frame;
                 self.commands.push(Command {
-                    entry: index as u8,
+                    entry: index as u32,
                     scissor,
                 });
                 self.reused_captures = self.reused_captures.saturating_add(1);
@@ -755,7 +790,7 @@ impl Cache {
             entry.initialized = true;
             entry.dirty = None;
             self.commands.push(Command {
-                entry: index as u8,
+                entry: index as u32,
                 scissor,
             });
             return Ok(true);
@@ -804,7 +839,7 @@ impl Cache {
         }
         entry.initialized = true;
         self.commands.push(Command {
-            entry: index as u8,
+            entry: index as u32,
             scissor,
         });
         Ok(true)
@@ -814,6 +849,24 @@ impl Cache {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn many_window_keys_and_cold_eviction_preserve_live_commands() {
+        let mut cache = Cache::new(4096).unwrap();
+        cache.reserve_layers(140).unwrap();
+        let pixel = Rect::new(0, 0, 1, 1);
+        cache.start(Mode::Desktop(pixel), None).unwrap();
+        for i in 0..70 {
+            for ext in [false, true] {
+                cache.paint(window_key(i, ext), pixel, pixel, None, None, |p| p.fill(pixel, i as u32)).unwrap();
+            }
+        }
+        assert_eq!(cache.finish(None).unwrap().len(), 140);
+        cache.start(Mode::Desktop(pixel), None).unwrap();
+        cache.paint(window_key(69, true), pixel, pixel, None, None, |p| p.fill(pixel, 1)).unwrap();
+        cache.paint(window_key(200, false), pixel, pixel, None, None, |p| p.fill(pixel, 2)).unwrap();
+        let keys: alloc::vec::Vec<_> = cache.commands().iter().map(|c| cache.entries()[c.entry as usize].key).collect();
+        assert_eq!(keys, [window_key(69, true), window_key(200, false)]);
+    }
     #[test]
     fn original_capture_retains_rows_generations_and_exact_upload_ack() {
         let full = Rect::new(0, 0, 8, 8);

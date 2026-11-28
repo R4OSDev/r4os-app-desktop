@@ -20,8 +20,8 @@ use alloc::vec::Vec;
 /// ready. The transaction owner revalidates its own actual residency later.
 pub struct RecordingReplay {
     commands: Vec<super::primitive_frame::Command>,
-    reusable: [bool; super::layers::CAPACITY],
-    retained: [bool; super::layers::CAPACITY],
+    reusable: Vec<bool>,
+    retained: Vec<bool>,
     changed: Option<Regions>,
     frame: u64,
     view: Option<super::output_geometry::topology::Viewport>,
@@ -35,8 +35,8 @@ impl RecordingReplay {
             .map_err(|_| Error::OutOfMemory)?;
         Ok(Self {
             commands,
-            reusable: [false; super::layers::CAPACITY],
-            retained: [false; super::layers::CAPACITY],
+            reusable: alloc::vec![false; super::layers::CAPACITY],
+            retained: alloc::vec![false; super::layers::CAPACITY],
             changed: None,
             frame: 0,
             view: None,
@@ -55,6 +55,8 @@ impl RecordingReplay {
         frame: &mut Frame,
         changed: Option<Regions>,
     ) -> Result<()> {
+        if !super::layers::extend(&mut self.reusable, cache.entries().len()) ||
+            !super::layers::extend(&mut self.retained, cache.entries().len()) { return Err(Error::OutOfMemory); }
         self.reusable.fill(false);
         self.retained.fill(false);
         self.changed = changed;
@@ -169,7 +171,7 @@ impl<M: Memory> Capture<'_, M> {
 impl<M: Memory> compositor::Capture for Capture<'_, M> {
     fn paint(
         &mut self,
-        key: u32,
+        key: u64,
         bounds: Rect,
         damage: Rect,
         paint: impl FnOnce(&mut Painter<'_, '_>) -> Result<()>,
@@ -190,7 +192,7 @@ impl<M: Memory> compositor::Capture for Capture<'_, M> {
     }
     fn paint_over_solid(
         &mut self,
-        key: u32,
+        key: u64,
         bounds: Rect,
         damage: Rect,
         background: u32,
@@ -215,7 +217,7 @@ impl<M: Memory> compositor::Capture for Capture<'_, M> {
             paint,
         )
     }
-    fn external(&mut self, window: usize, key: u32, bounds: Rect, damage: &[Rect]) -> Result<()> {
+    fn external(&mut self, window: usize, key: u64, bounds: Rect, damage: &[Rect]) -> Result<()> {
         self.reads.capture(
             self.windows,
             self.engine,
@@ -230,7 +232,7 @@ impl<M: Memory> compositor::Capture for Capture<'_, M> {
 impl<M: Memory> Capture<'_, M> {
     fn raster_layer(
         &mut self,
-        key: u32,
+        key: u64,
         bounds: Rect,
         damage: Rect,
         paint: impl FnOnce(&mut Painter<'_, '_>) -> Result<()>,
@@ -488,6 +490,9 @@ unsafe fn capture_once<M: Memory>(
         replay.save(cache, frame);
     }
     frame.set_mirror(false)?;
+    let needed = super::layers::scene_layers(scene.hosted.windows.windows());
+    cache.reserve_layers(needed)?;
+    engine.reserve_layers(cache.entries().len()).map_err(|_| Error::OutOfMemory)?;
     cache.start(mode, Some(frame))?;
     let changed = Some(Regions::from_slice(damage));
     if !rasterize && matches!(mode, Mode::NativeOutput(_)) {
