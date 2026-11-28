@@ -53,7 +53,7 @@ impl Pending {
         !self.events.is_empty()
     }
     pub fn forget(&mut self) {
-        self.events.clear();
+        self.events = VecDeque::new();
         self.window = a::GuiPointerWindowIdentity::default();
     }
     /// Association/rebind is explicit. No rejected old record is retried into

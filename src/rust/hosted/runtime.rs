@@ -1,4 +1,4 @@
-//! Main-task coordination of the four hosted clients. Painting borrows copied
+//! Main-task coordination of hosted clients. Painting borrows copied
 //! console/text snapshots; process synchronization never spans that paint loan.
 use super::{
     client::Origin,
@@ -11,7 +11,7 @@ use super::{
     text_surface::Surface,
 };
 use crate::{
-    input::console::{CAPACITY, Pending},
+    input::console::Pending,
     render::{
         compositor,
         geometry::{Dirty, Rect},
@@ -92,14 +92,15 @@ fn filename(path: &[u8]) -> &[u8] {
         .next()
         .unwrap_or(&[])
 }
-pub struct State<'input> {
+use crate::windows::slots::{Slots, WindowBits};
+pub struct State {
     pub model: Model,
-    pub consoles: Vec<Snapshot>,
-    pub texts: [Surface; 4],
-    pub pending: Vec<Pending<'input>>,
+    pub consoles: Slots<Snapshot>,
+    pub texts: Slots<Surface>,
+    pub pending: Slots<Pending>,
     reader: Reader,
-    pub scroll: [Scroll; 4],
-    pub terminal_mode: bool,
+    pub scroll: Slots<Scroll>,
+    mode_owner: Option<(usize, crate::windows::window::WindowId)>,
     pub console: ConsoleLaunch,
     pub mirror: Mirror,
     pub bounds: DisplayBounds,
@@ -107,60 +108,50 @@ pub struct State<'input> {
     focus_dirty: bool,
     failed_spawns: Vec<a::ProgramProcessHandle>,
 }
-impl<'input> State<'input> {
-    pub fn new(input: &'input mut [a::ConsoleInputEvent]) -> core::result::Result<Self, OpenError> {
-        if input.len() != 4 * CAPACITY {
-            return Err(Error::Length.into());
-        }
-        let mut pending = Vec::new();
-        pending
-            .try_reserve_exact(4)
-            .map_err(|_| OpenError::Memory)?;
-        let mut failed_spawns = Vec::new();
-        failed_spawns
-            .try_reserve_exact(4)
-            .map_err(|_| OpenError::Memory)?;
-        for chunk in input.chunks_exact_mut(CAPACITY) {
-            pending.push(Pending::new(chunk.try_into().map_err(|_| Error::Length)?)?);
-        }
-        let mut consoles = Vec::new();
-        consoles
-            .try_reserve_exact(4)
-            .map_err(|_| OpenError::Memory)?;
-        for _ in 0..4 {
-            consoles.push(Snapshot::new()?);
-        }
+impl State {
+    pub fn new() -> core::result::Result<Self, OpenError> {
         Ok(Self {
             model: Model::default(),
-            consoles,
-            texts: core::array::from_fn(|_| Surface::default()),
-            pending,
+            consoles: Slots::from_fn(crate::windows::slots::INITIAL, |_| Snapshot::empty()),
+            texts: Slots::default(),
+            pending: Slots::default(),
             reader: Reader::new()?,
-            scroll: [Scroll::default(); 4],
-            terminal_mode: false,
+            scroll: Slots::default(),
+            mode_owner: None,
             console: ConsoleLaunch::default(),
             mirror: Mirror::default(),
             bounds: DisplayBounds::new(Rect::new(0, 0, 1280, 720), 1280, 720),
             reset: None,
             focus_dirty: false,
-            failed_spawns,
+            failed_spawns: Vec::new(),
         })
+    }
+    pub fn terminal_index(&self) -> Option<usize> {
+        let (index, id) = self.mode_owner?;
+        (self.model.windows.windows().get(index)?.id() == Some(id)).then_some(index)
+    }
+    pub fn count(&self) -> usize { self.model.windows.windows().len() }
+    pub fn ensure(&mut self, len: usize) -> bool {
+        len <= i32::MAX as usize + 1 && self.consoles.ensure_with(len, |_| Snapshot::empty())
+            && self.texts.ensure(len) && self.pending.ensure(len) && self.scroll.ensure(len)
+            && self.mirror.ensure(len) && self.model.ensure(len)
+    }
+    pub(crate) fn choose_slot(&self, primary: bool) -> usize {
+        if primary && self.model.free(0) { return 0; }
+        (1..self.count()).find(|&i| self.model.free(i))
+            .or_else(|| self.model.free(0).then_some(0)).unwrap_or(self.count())
     }
     pub fn view(&self, font: u32, blink: bool) -> compositor::Hosted<'_> {
         compositor::Hosted {
             windows: &self.model.windows,
             clients: &self.model.clients,
-            consoles: self
-                .consoles
-                .as_slice()
-                .try_into()
-                .expect("four retained console slots"),
+            consoles: &self.consoles,
             texts: &self.texts,
             console_title: bytes_z(&self.console.title),
             console_path: bytes_z(&self.console.path),
             console_args: bytes_z(&self.console.args),
             font,
-            terminal_mode: self.terminal_mode,
+            terminal: self.terminal_index(),
             blink,
         }
     }
@@ -190,8 +181,8 @@ impl<'input> State<'input> {
             tick,
         );
         self.focus_dirty |= change.focus_mirror.is_some();
-        for i in 0..4 {
-            if change.geometry & (1 << i) != 0 {
+        for i in 0..self.count() {
+            if change.geometry.contains(i) {
                 self.mirror.queue_geometry(i, tick, 1);
             }
         }
@@ -223,7 +214,7 @@ impl<'input> State<'input> {
             return false;
         }
         let mut changed = false;
-        for index in 0..4 {
+        for index in 0..self.count() {
             let win = &self.model.windows.windows()[index];
             let client = &self.model.clients.slots()[index];
             let operation = if self.mirror.mirrored(index) && !self.mirror.matches(index, win) {
@@ -244,7 +235,7 @@ impl<'input> State<'input> {
                 operation,
                 win,
                 index == self.model.windows.active(),
-                self.terminal_mode,
+                self.terminal_index() == Some(index),
                 client.launch_path(),
                 bytes_z(&self.console.path),
                 tick,
@@ -268,7 +259,7 @@ impl<'input> State<'input> {
                     a::window_service_op_focus,
                     win,
                     true,
-                    self.terminal_mode,
+                    self.terminal_index() == Some(index),
                     self.model.clients.slots()[index].launch_path(),
                     bytes_z(&self.console.path),
                     tick,
@@ -291,7 +282,7 @@ impl<'input> State<'input> {
         tick: u64,
         hz: u32,
     ) -> bool {
-        if index >= 4 || !self.mirror.geometry_due(index, tick, true) {
+        if index >= self.count() || !self.mirror.geometry_due(index, tick, true) {
             return true;
         }
         matches!(
@@ -301,7 +292,7 @@ impl<'input> State<'input> {
                 a::window_service_op_update,
                 &self.model.windows.windows()[index],
                 index == self.model.windows.active(),
-                self.terminal_mode,
+                self.terminal_index() == Some(index),
                 self.model.clients.slots()[index].launch_path(),
                 bytes_z(&self.console.path),
                 tick,
@@ -323,7 +314,7 @@ impl<'input> State<'input> {
         dirty: &mut Dirty,
         tick: u64,
         hz: u32,
-        areas: &[Rect; 4],
+        areas: &[Rect],
         lifecycle_due: bool,
         font_size: u8,
         codepage: u16,
@@ -361,20 +352,20 @@ impl<'input> State<'input> {
             model::Report::default()
         };
         self.focus_dirty |= report.focus_mirror.is_some();
-        if report.leave_terminal_mode {
-            self.terminal_mode = false;
+        if self.mode_owner.is_some_and(|(i, _)| report.leave_terminal_mode.contains(i) || report.retired.contains(i)) {
+            self.mode_owner = None;
             dirty.invalidate(self.bounds.desktop);
         }
-        for i in 0..4 {
-            if report.retired[i].is_some() {
+        for i in 0..self.count() {
+            if report.retired.contains(i) {
                 self.texts[i].clear();
-                self.consoles[i].invalidate();
+                self.consoles[i] = Snapshot::empty();
                 self.scroll[i] = Scroll::default();
             }
         }
         let frames = self.model.refresh_frames(app, session, areas, dirty, tick);
         let mut changed = report.changed || frames.changed;
-        for i in 0..4 {
+        for i in 0..self.count() {
             let win = &self.model.windows.windows()[i];
             let handle = self.model.clients.slots()[i].handle();
             let _ = self.pending[i].bind(handle);
@@ -385,7 +376,7 @@ impl<'input> State<'input> {
             }
             if win.kind() == Kind::Terminal {
                 if let Ok(revision) = Host::new(session).console_revision(handle.instance_id) {
-                    let rect = if self.terminal_mode && i == 0 {
+                    let rect = if self.terminal_index() == Some(i) {
                         self.bounds.desktop
                     } else {
                         win.client_surface().rect
@@ -436,10 +427,10 @@ impl<'input> State<'input> {
         changed
     }
     pub fn invalidate_console_cursors(&self, dirty: &mut Dirty) {
-        for i in 0..4 {
+        for i in 0..self.count() {
             let win = &self.model.windows.windows()[i];
-            let visible = if self.terminal_mode {
-                i == 0 && win.instance_id() != 0
+            let visible = if let Some(owner) = self.terminal_index() {
+                i == owner && win.instance_id() != 0
             } else {
                 win.kind() == Kind::Terminal && win.visible() && !win.minimized()
             };
@@ -451,7 +442,7 @@ impl<'input> State<'input> {
             {
                 continue;
             }
-            let rect = if self.terminal_mode {
+            let rect = if self.terminal_index() == Some(i) {
                 self.bounds.desktop
             } else {
                 win.client_surface().rect
@@ -485,10 +476,10 @@ impl<'input> State<'input> {
         dirty: &mut Dirty,
     ) -> core::result::Result<usize, Failure> {
         self.launch_observed(
-            programs, app, session, path, args, title, policy, tick, dirty, &mut None,
+            programs, app, session, path, args, title, policy, tick, dirty, &mut None, false,
         )
     }
-    pub fn launch_observed(
+    fn launch_observed(
         &mut self,
         programs: &Programs<'_>,
         app: &App2<'_>,
@@ -500,14 +491,15 @@ impl<'input> State<'input> {
         tick: u64,
         dirty: &mut Dirty,
         spawned: &mut Option<a::ProgramProcessHandle>,
+        for_mode: bool,
     ) -> core::result::Result<usize, Failure> {
         let name = launch::path(path).map_err(Failure::Path)?;
         let class = programs
             .class(&name, policy)
             .map_err(Failure::Classification)?;
         let console = class == a::R4XStartAppClass::console;
-        if self.failed_spawns.len() + self.pending_launches() >= 4 {
-            return Err(Failure::WindowCapacity { console });
+        if !self.launch_capacity() {
+            return Err(Failure::Memory);
         }
         if !console {
             if let Some(existing) = self.single_instance(path) {
@@ -519,17 +511,11 @@ impl<'input> State<'input> {
         let primary = console
             && (path.eq_ignore_ascii_case(TERMINAL)
                 || path.eq_ignore_ascii_case(b"/R4OS/SOFTWARE/TERMINAL/TERMINAL.R4X"));
-        let index = if primary && self.model.free(0) {
-            Some(0)
-        } else {
-            (1..4)
-                .find(|&i| self.model.free(i))
-                .or_else(|| (console && self.model.free(0)).then_some(0))
-        }
-        .ok_or(Failure::WindowCapacity { console })?;
+        let index = self.choose_slot(primary);
+        if !self.ensure(index + 1) { return Err(Failure::Memory); }
         // The normal primary window suppresses AUTOEXEC. Explicit terminal
         // mode may intentionally pass empty arguments for the Test handoff.
-        let args = if primary && args.is_empty() && !self.terminal_mode {
+        let args = if primary && args.is_empty() && !for_mode {
             DESKTOP_ARGS
         } else {
             args
@@ -546,7 +532,7 @@ impl<'input> State<'input> {
                 &name,
                 args,
                 policy,
-                console.then_some(if index == 0 && self.terminal_mode {
+                console.then_some(if for_mode {
                     a::ConsoleHostKind::terminal_mode
                 } else {
                     a::ConsoleHostKind::terminal_window
@@ -591,6 +577,15 @@ impl<'input> State<'input> {
             return Err(Failure::Arguments);
         }
         let title = CStr::from_bytes_until_nul(&title_z).map_err(|_| Failure::Arguments)?;
+        if console && self.consoles[index].prepare().is_err() {
+            self.discard_loaded(handle);
+            return Err(Failure::Memory);
+        }
+        let win = self.model.windows.window_mut(index).unwrap();
+        if !win.starting() && !win.begin_launch(title, None) {
+            self.discard_loaded(handle);
+            return Err(Failure::Memory);
+        }
         // Reap authority is retained even if old frame retirement refuses this
         // otherwise free slot. Never lose a successfully spawned generation.
         if !self.model.clients.slot_mut(index).unwrap().bind(
@@ -599,7 +594,8 @@ impl<'input> State<'input> {
             path,
             &mut SessionReader::new(session),
         ) {
-            self.failed_spawns.push(handle);
+            self.discard_loaded(handle);
+            let _ = self.model.windows.close_unbound(index);
             return Err(Failure::Attachment);
         }
         let win = self.model.windows.window_mut(index).unwrap();
@@ -616,8 +612,8 @@ impl<'input> State<'input> {
         }
         if !console {
             let change = Changes {
-                geometry: 1 << index,
-                resized: 1 << index,
+                geometry: WindowBits::one(index),
+                resized: WindowBits::one(index),
                 ..Default::default()
             };
             self.changes(&change, session, app, tick, dirty);
@@ -640,8 +636,8 @@ impl<'input> State<'input> {
     pub(crate) fn pending_launches(&self) -> usize {
         self.model.pending_launches()
     }
-    pub(crate) fn launch_capacity(&self) -> bool {
-        self.failed_spawns.len() + self.pending_launches() < 4
+    pub(crate) fn launch_capacity(&mut self) -> bool {
+        self.failed_spawns.try_reserve(self.pending_launches() + 1).is_ok()
     }
     pub(crate) fn discard_loaded(&mut self, handle: a::ProgramProcessHandle) {
         if self
@@ -651,7 +647,6 @@ impl<'input> State<'input> {
         {
             return;
         }
-        assert!(self.failed_spawns.len() + self.pending_launches() < 4);
         self.failed_spawns.push(handle);
     }
     pub fn failed_spawns_drained(&self) -> bool {
@@ -676,49 +671,12 @@ impl<'input> State<'input> {
         dirty: &mut Dirty,
         args: &[u8],
     ) -> Result<()> {
-        if self.pending_launches() != 0 || self.model.clients.slots()[1..].iter().any(|c| c.bound())
-        {
-            return Err(Error::Raw(a::program_handle_error_would_block));
-        }
-        if self.model.clients.slots()[0].bound() {
-            let path = self.model.clients.slots()[0].launch_path();
-            if !path.eq_ignore_ascii_case(TERMINAL)
-                && !path.eq_ignore_ascii_case(b"/R4OS/SOFTWARE/TERMINAL/TERMINAL.R4X")
-            {
-                return Err(Error::InvalidProvider);
-            }
-            let code = Host::new(session).console_host(
-                self.model.clients.slots()[0].handle().instance_id,
-                a::ConsoleHostKind::terminal_mode,
-            );
-            if code < 0 {
-                return Err(Error::Raw(code));
-            }
-        } else {
-            self.terminal_mode = true;
-            if let Err(error) = self.launch(
-                programs,
-                app,
-                session,
-                TERMINAL,
-                args,
-                b"Terminal Mode",
-                a::LaunchPolicy::console,
-                tick,
-                dirty,
-            ) {
-                self.terminal_mode = false;
-                return Err(error.into());
-            }
-        }
-        self.console.set(b"Terminal Mode", TERMINAL, args);
-        self.model
-            .windows
-            .window_mut(0)
-            .unwrap()
-            .set_title(c"Terminal Mode");
-        self.terminal_mode = true;
-        self.focus(0, session, app, tick, dirty);
+        if self.terminal_index().is_some() { return Ok(()); }
+        let index = self.launch_observed(programs, app, session, TERMINAL, args, b"Terminal Mode",
+            a::LaunchPolicy::console, tick, dirty, &mut None, true).map_err(Error::from)?;
+        let id = self.model.windows.windows()[index].id().ok_or(Error::InvalidProvider)?;
+        self.mode_owner = Some((index, id));
+        self.focus(index, session, app, tick, dirty);
         dirty.invalidate(self.bounds.desktop);
         Ok(())
     }
@@ -750,7 +708,7 @@ impl<'input> State<'input> {
         if !single_instance_name(path) {
             return None;
         }
-        (1..4).find(|&i| {
+        (0..self.count()).find(|&i| {
             let c = &self.model.clients.slots()[i];
             c.bound() && !c.retiring() && filename(c.launch_path()).eq_ignore_ascii_case(name)
         })

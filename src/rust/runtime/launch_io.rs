@@ -1,5 +1,6 @@
 //! Copied loader work. The Desktop's model/session never cross this boundary;
 //! exact native join returns the only mutable task loan and any child handle.
+use crate::windows::slots::Slots;
 use super::{
     launch_wire as wire,
     worker::{Control, Task, Worker},
@@ -59,9 +60,6 @@ impl Task for Load {
                 .class(&path, self.request.policy)
                 .map_err(Failure::Classification)?;
             let console = class == a::R4XStartAppClass::console;
-            if !console && self.index == 0 {
-                return Err(Failure::WindowCapacity { console });
-            }
             let primary = console
                 && (self.request.path().eq_ignore_ascii_case(TERMINAL)
                     || self
@@ -156,17 +154,18 @@ pub struct Completed {
 }
 pub struct Owner<'a> {
     next: u64,
-    jobs: [Option<Job<'a>>; 4],
+    jobs: Slots<Option<Job<'a>>>,
 }
 impl Default for Owner<'_> {
     fn default() -> Self {
         Self {
             next: 0,
-            jobs: core::array::from_fn(|_| None),
+            jobs: Slots::default(),
         }
     }
 }
 impl<'a> Owner<'a> {
+    pub fn ensure(&mut self, len: usize) -> bool { self.jobs.ensure(len) }
     pub fn busy(&self) -> bool {
         self.jobs.iter().any(Option::is_some)
     }
@@ -240,7 +239,7 @@ impl<'a> Owner<'a> {
         }
     }
     pub fn stop_all(&self, now: u64) {
-        for i in 0..4 {
+        for i in 0..self.jobs.len() {
             self.stop(i, now);
         }
     }
@@ -262,7 +261,7 @@ impl<'a> Owner<'a> {
         &mut self,
         path: &[u8],
         origin: Option<wire::Message>,
-        cancelled: [bool; 4],
+        cancelled: impl Fn(usize) -> bool,
     ) -> Option<usize> {
         let name = crate::hosted::runtime::single_instance_name(path);
         if !name {
@@ -276,7 +275,7 @@ impl<'a> Owner<'a> {
                         .next()
                         .unwrap_or(value)
                 }
-                if !cancelled[index]
+                if !cancelled(index)
                     && !job.worker.stopping()
                     && name(job.request.path()).eq_ignore_ascii_case(name(path))
                 {

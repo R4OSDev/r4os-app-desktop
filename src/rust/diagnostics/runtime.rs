@@ -24,13 +24,13 @@ use r4os_sdk::{
     abi as a, gui::Session as GuiSession, path::FilePath, platform::Audio, storage::Error,
 };
 pub struct View<'call, 'input> {
-    pub hosted: &'call mut hosted_runtime::State<'input>,
+    pub hosted: &'call mut hosted_runtime::State,
     pub shell: &'call mut Shell<'input>,
     pub dirty: &'call mut Dirty,
     pub tray: &'call Mirror,
     pub input: &'call crate::input::runtime::State,
     pub status: &'call shell::status::Status,
-    pub work_areas: [Rect; 4],
+    pub work_areas: &'call [Rect],
     pub width: i32,
     pub height: i32,
     pub output_captures: [Option<crate::outputs::selection::CaptureObservation>; 4],
@@ -360,7 +360,7 @@ impl Owner {
                 let existing = v.hosted.model.clients.find(r.target.handle());
                 let index = existing
                     .or_else(|| self.benchmark.trace.as_ref().map(|t| t.window_index))
-                    .or_else(|| (1..4).find(|i| v.hosted.model.free(*i)));
+                    .or_else(|| (0..v.hosted.count()).find(|i| v.hosted.model.free(*i)));
                 let Some(index) = index else {
                     out.result = a::service_api_result_full;
                     return out;
@@ -625,7 +625,7 @@ impl Owner {
                     out.result = -1;
                     return out;
                 }
-                let Some(index) = (1..4).find(|i| v.hosted.model.free(*i)) else {
+                let Some(index) = (0..v.hosted.count()).find(|i| v.hosted.model.free(*i)) else {
                     out.result = -1;
                     return out;
                 };

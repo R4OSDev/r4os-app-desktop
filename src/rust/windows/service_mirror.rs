@@ -1,5 +1,6 @@
-//! Four-slot WINSVC mirror and coalesced geometry. Acknowledged service
+//! Generation-aware WINSVC mirror and coalesced geometry. Acknowledged service
 //! reset is an explicit token; graphics retirement remains with its owner.
+use crate::windows::slots::Slots;
 use super::{
     service_gate::{Gate, GeometryUpdates},
     window::{Kind, Window, WindowId},
@@ -10,7 +11,7 @@ use r4os_contract as a;
 pub struct Mirror {
     pub gate: Gate,
     updates: GeometryUpdates,
-    mirrored: [Option<(WindowId, u32)>; 4],
+    mirrored: Slots<Option<(WindowId, u32)>>,
     pub window_count: u32,
     pub focused_window: u32,
     pub focused_instance: u32,
@@ -34,14 +35,15 @@ pub enum Outcome {
     Unavailable,
 }
 impl Mirror {
+    pub fn ensure(&mut self, len: usize) -> bool { self.updates.ensure(len) && self.mirrored.ensure(len) }
     pub fn reset(
         &mut self,
         host: &mut Host<'_>,
         now: u64,
         retry: u64,
     ) -> Option<ResetAcknowledged> {
-        self.mirrored = [None; 4];
-        self.updates = GeometryUpdates::default();
+        self.mirrored.fill(None);
+        self.updates.reset();
         if !host.claimed() && host.initialize().is_err() {
             self.gate.mark_unavailable(now, retry);
             return None;
@@ -61,8 +63,8 @@ impl Mirror {
         })
     }
     pub fn unavailable(&mut self, now: u64, retry: u64) {
-        self.mirrored = [None; 4];
-        self.updates = GeometryUpdates::default();
+        self.mirrored.fill(None);
+        self.updates.reset();
         self.gate.mark_unavailable(now, retry);
     }
     pub fn mirrored(&self, index: usize) -> bool {
@@ -72,10 +74,10 @@ impl Mirror {
         window.id().is_some_and(|id| self.mirrored.get(index) == Some(&Some((id, window.instance_id()))))
     }
     pub fn geometry_due(&mut self, index: usize, now: u64, force: bool) -> bool {
-        index < 4 && self.updates.take(index, now, force)
+        index < self.mirrored.len() && self.updates.take(index, now, force)
     }
     pub fn queue_geometry(&mut self, index: usize, now: u64, interval: u64) {
-        if index < 4 && self.gate.available() && self.mirrored(index) {
+        if index < self.mirrored.len() && self.gate.available() && self.mirrored(index) {
             self.updates.queue(index, now, interval);
         }
     }
@@ -95,7 +97,7 @@ impl Mirror {
         now: u64,
         retry: u64,
     ) -> Outcome {
-        if !self.gate.available() || index >= 4 {
+        if !self.gate.available() || index >= self.mirrored.len() {
             return Outcome::Skipped;
         }
         // Lifecycle publication supersedes the queued complete geometry.
@@ -168,7 +170,7 @@ pub fn record(
     if window.close_requested().is_some() {
         flags |= a::window_service_flag_closing;
     }
-    if window.fullscreen() || (terminal_mode && index == 0) {
+    if window.fullscreen() || (terminal_mode) {
         flags |= a::window_service_flag_fullscreen;
     }
     let kind = match window.kind() {

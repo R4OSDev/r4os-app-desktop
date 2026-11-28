@@ -13,24 +13,20 @@ use r4os_sdk::{
     App2, abi as a,
     gui::{Session, raw as key},
 };
-impl State<'_> {
+impl State {
     pub fn active_console(&self) -> Option<usize> {
-        let i = if self.terminal_mode {
-            0
-        } else {
-            self.model.windows.active()
-        };
+        let i = self.terminal_index().unwrap_or_else(|| self.model.windows.active());
         let win = &self.model.windows.windows()[i];
         (win.kind() == Kind::Terminal
             && win.instance_id() != 0
-            && (self.terminal_mode
+            && (self.terminal_index().is_some()
                 || self.model.windows.keyboard_focus() == Controller::window_target(i)))
         .then_some(i)
     }
     pub fn active_gui(&self) -> Option<usize> {
         let i = self.model.windows.active();
         let win = &self.model.windows.windows()[i];
-        (!self.terminal_mode
+        (!self.terminal_index().is_some()
             && win.kind() == Kind::App
             && win.instance_id() != 0
             && win.visible()
@@ -40,7 +36,7 @@ impl State<'_> {
     }
     pub fn invalidate_console(&mut self, i: usize, dirty: &mut Dirty) {
         self.consoles[i].invalidate();
-        dirty.invalidate(if self.terminal_mode && i == 0 {
+        dirty.invalidate(if self.terminal_index() == Some(i) {
             self.bounds.desktop
         } else {
             self.model.windows.windows()[i].client_surface().rect

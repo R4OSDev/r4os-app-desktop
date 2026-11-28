@@ -1,60 +1,22 @@
-//! Four display slots and their focus/pointer transitions. The caller applies
+//! Desktop windows and their focus/pointer transitions. The caller applies
 //! returned damage, WINSVC updates and client events after this short borrow.
 //! Process handles, close acknowledgements and frame leases live with clients.
 use super::window::{self, Kind, ResizeHandle, Window};
 use crate::{
-    input::event::Target,
+    input::event::{Target, WindowPart},
+    windows::slots::{Slots, WindowBits, INITIAL},
     render::geometry::{self, Dirty, Rect},
     shell::style::TASKBAR_H,
 };
 
-pub const SLOT_COUNT: usize = 4;
-const WINDOW_TARGETS: [Target; SLOT_COUNT] = [
-    Target::TerminalWindow,
-    Target::WmWindow,
-    Target::App2Window,
-    Target::App3Window,
-];
-const CLOSE_TARGETS: [Target; SLOT_COUNT] = [
-    Target::TerminalClose,
-    Target::WmClose,
-    Target::App2Close,
-    Target::App3Close,
-];
-const MIN_TARGETS: [Target; SLOT_COUNT] = [
-    Target::TerminalMin,
-    Target::WmMin,
-    Target::App2Min,
-    Target::App3Min,
-];
-const MAX_TARGETS: [[Target; 2]; SLOT_COUNT] = [
-    [Target::TerminalMaxNormal, Target::TerminalMaxFull],
-    [Target::WmMaxNormal, Target::WmMaxFull],
-    [Target::App2MaxNormal, Target::App2MaxFull],
-    [Target::App3MaxNormal, Target::App3MaxFull],
-];
-const INFO_TARGETS: [Target; SLOT_COUNT] = [
-    Target::TerminalInfo,
-    Target::WmInfo,
-    Target::App2Info,
-    Target::App3Info,
-];
-const TASKBAR_TARGETS: [Target; SLOT_COUNT] = [
-    Target::TerminalTaskbar,
-    Target::WmTaskbar,
-    Target::App2Taskbar,
-    Target::App3Taskbar,
-];
-
-/// Masks refer to the four display slots, never to process/PCI identities.
 #[derive(Default, Debug)]
 pub struct Changes {
-    pub dirty: u8,
-    pub geometry: u8,
-    pub resized: u8,
-    pub minimized: u8,
-    pub restored: u8,
-    pub maximized: u8,
+    pub dirty: WindowBits,
+    pub geometry: WindowBits,
+    pub resized: WindowBits,
+    pub minimized: WindowBits,
+    pub restored: WindowBits,
+    pub maximized: WindowBits,
     pub focus_lost: Option<usize>,
     pub focus_gained: Option<usize>,
     pub focus_mirror: Option<usize>,
@@ -83,7 +45,7 @@ impl Changes {
             dirty.invalidate(before);
         }
         for (i, window) in windows.windows().iter().enumerate() {
-            if self.dirty & (1 << i) != 0 {
+            if self.dirty.contains(i) {
                 dirty.invalidate(window.frame_surface().rect);
             }
         }
@@ -120,22 +82,14 @@ impl Pointer {
     }
 }
 pub struct Controller {
-    windows: [Window; SLOT_COUNT],
+    windows: Slots<Window>,
     active: usize,
     keyboard_focus: Target,
     pointer: Option<Pointer>,
 }
 impl Default for Controller {
     fn default() -> Self {
-        let mut windows = [
-            Window::new(Kind::Terminal, Rect::new(78, 72, 470, 248)),
-            Window::new(Kind::Manager, Rect::new(620, 110, 450, 250)),
-            Window::new(Kind::App, Rect::new(680, 160, 430, 240)),
-            Window::new(Kind::App, Rect::new(520, 250, 430, 240)),
-        ];
-        for win in &mut windows {
-            win.close();
-        }
+        let windows = Slots::from_fn(INITIAL, Self::empty_window);
         Self {
             windows,
             active: 0,
@@ -145,10 +99,28 @@ impl Default for Controller {
     }
 }
 impl Controller {
+    fn empty_window(i: usize) -> Window {
+        let (kind, rect) = match i {
+            0 => (Kind::Terminal, Rect::new(78, 72, 470, 248)),
+            1 => (Kind::Manager, Rect::new(620, 110, 450, 250)),
+            2 => (Kind::App, Rect::new(680, 160, 430, 240)),
+            3 => (Kind::App, Rect::new(520, 250, 430, 240)),
+            _ => {
+                let step = (i % 12) as i32 * 24;
+                (Kind::App, Rect::new(80 + step, 72 + step, 430, 240))
+            }
+        };
+        let mut window = Window::new(kind, rect);
+        window.close();
+        window
+    }
+    pub fn ensure(&mut self, len: usize) -> bool {
+        self.windows.ensure_with(len, Self::empty_window)
+    }
     pub fn target_owner(&self, target: Target) -> Option<window::WindowId> {
         self.windows.get(Self::index_for_target(target)?).and_then(Window::id)
     }
-    pub fn windows(&self) -> &[Window; SLOT_COUNT] {
+    pub fn windows(&self) -> &[Window] {
         &self.windows
     }
     pub fn window_mut(&mut self, index: usize) -> Option<&mut Window> {
@@ -172,36 +144,16 @@ impl Controller {
     pub fn pointer_window(&self) -> Option<usize> {
         self.pointer.map(Pointer::index)
     }
-    pub fn window_target(index: usize) -> Target {
-        WINDOW_TARGETS.get(index).copied().unwrap_or(Target::None)
-    }
-    pub fn close_target(index: usize) -> Target {
-        CLOSE_TARGETS.get(index).copied().unwrap_or(Target::None)
-    }
-    pub fn info_target(index: usize) -> Target {
-        INFO_TARGETS.get(index).copied().unwrap_or(Target::None)
-    }
-    pub fn min_target(index: usize) -> Target {
-        MIN_TARGETS.get(index).copied().unwrap_or(Target::None)
-    }
-    pub fn taskbar_target(index: usize) -> Target {
-        TASKBAR_TARGETS.get(index).copied().unwrap_or(Target::None)
-    }
+    pub fn window_target(index: usize) -> Target { Target::window(index, WindowPart::Body) }
+    pub fn close_target(index: usize) -> Target { Target::window(index, WindowPart::Close) }
+    pub fn info_target(index: usize) -> Target { Target::window(index, WindowPart::Info) }
+    pub fn min_target(index: usize) -> Target { Target::window(index, WindowPart::Minimize) }
+    pub fn taskbar_target(index: usize) -> Target { Target::window(index, WindowPart::Taskbar) }
     pub fn max_target(&self, index: usize) -> Target {
-        self.windows.get(index).map_or(Target::None, |win| {
-            MAX_TARGETS[index][usize::from(win.maximized())]
-        })
+        self.windows.get(index).map_or(Target::None, |w| Target::window(index,
+            if w.maximized() { WindowPart::Restore } else { WindowPart::Maximize }))
     }
-    pub fn index_for_target(target: Target) -> Option<usize> {
-        (0..SLOT_COUNT).find(|&i| {
-            WINDOW_TARGETS[i] == target
-                || CLOSE_TARGETS[i] == target
-                || MIN_TARGETS[i] == target
-                || MAX_TARGETS[i].contains(&target)
-                || INFO_TARGETS[i] == target
-                || TASKBAR_TARGETS[i] == target
-        })
-    }
+    pub fn index_for_target(target: Target) -> Option<usize> { target.window_index() }
     pub fn target_for_window(&self, index: usize, x: i32, y: i32) -> Target {
         let Some(win) = self.windows.get(index) else {
             return Target::None;
@@ -250,7 +202,7 @@ impl Controller {
     }
     pub fn focus_or_restore(&mut self, index: usize) -> Changes {
         let mut change = Changes::default();
-        if index >= SLOT_COUNT {
+        if index >= self.windows.len() {
             return change;
         }
         // The active slot can remain unchanged while its window is minimized.
@@ -259,7 +211,8 @@ impl Controller {
         let had_input_focus = self.active == index
             && self.hosted_gui(index)
             && self.keyboard_focus == Self::window_target(index);
-        change.dirty = (1 << self.active) | (1 << index);
+        change.dirty.insert(self.active);
+        change.dirty.insert(index);
         self.windows[index].restore();
         self.activate(index, !had_input_focus, &mut change);
         self.keyboard_focus = Self::window_target(index);
@@ -276,7 +229,7 @@ impl Controller {
             self.activate(index, false, change);
             self.keyboard_focus = Self::window_target(index);
             change.focus_mirror = Some(index);
-            change.dirty |= 1 << index;
+            change.dirty.insert(index);
         } else {
             if self.bound_gui(self.active) {
                 change.focus_lost = Some(self.active);
@@ -285,9 +238,9 @@ impl Controller {
         }
     }
     pub fn cycle(&mut self, previous: bool) -> Changes {
-        for step in 1..=SLOT_COUNT {
+        for step in 1..=self.windows.len() {
             let index =
-                (self.active + if previous { SLOT_COUNT - step } else { step }) % SLOT_COUNT;
+                (self.active + if previous { self.windows.len() - step } else { step }) % self.windows.len();
             if self.windows[index].visible() {
                 // The original keyboard cycle restores minimized windows, but
                 // leaves WINSVC focus publication to its normal reconciliation.
@@ -300,13 +253,13 @@ impl Controller {
     }
     pub fn minimize(&mut self, index: usize) -> Changes {
         let mut change = Changes::default();
-        if index >= SLOT_COUNT {
+        if index >= self.windows.len() {
             return change;
         }
-        change.dirty = 1 << index;
+        change.dirty.insert(index);
         self.windows[index].minimize();
-        change.minimized = 1 << index;
-        change.geometry = 1 << index;
+        change.minimized.insert(index);
+        change.geometry.insert(index);
         if self.active == index {
             self.focus_first(&mut change);
         }
@@ -320,11 +273,11 @@ impl Controller {
                 continue;
             }
             win.minimize();
-            change.dirty |= 1 << index;
-            change.minimized |= 1 << index;
-            change.geometry |= 1 << index;
+            change.dirty.insert(index);
+            change.minimized.insert(index);
+            change.geometry.insert(index);
         }
-        if change.dirty != 0 {
+        if change.dirty.any() {
             self.focus_first(&mut change);
             change.taskbar = true;
         }
@@ -337,7 +290,7 @@ impl Controller {
             return None;
         }
         let mut change = Changes {
-            dirty: 1 << index,
+            dirty: WindowBits::one(index),
             // Closing a fullscreen window restores its saved geometry.
             previous_frame: Some(win.frame_surface().rect),
             taskbar: true,
@@ -359,13 +312,13 @@ impl Controller {
         }
         change.previous_frame = Some(win.geometry());
         win.toggle_maximize_in(work_area);
-        change.dirty = 1 << index;
-        change.geometry = 1 << index;
-        change.resized = 1 << index;
+        change.dirty.insert(index);
+        change.geometry.insert(index);
+        change.resized.insert(index);
         if win.maximized() {
-            change.maximized = 1 << index;
+            change.maximized.insert(index);
         } else {
-            change.restored = 1 << index;
+            change.restored.insert(index);
         }
         self.activate(index, false, &mut change);
         self.keyboard_focus = Self::window_target(index);
@@ -392,9 +345,9 @@ impl Controller {
             self.pointer = None;
         }
         change.previous_frame = Some(old);
-        change.dirty = 1 << index;
-        change.geometry = 1 << index;
-        change.resized = 1 << index;
+        change.dirty.insert(index);
+        change.geometry.insert(index);
+        change.resized.insert(index);
         change.full_damage = true;
         change
     }
@@ -416,9 +369,9 @@ impl Controller {
         let mut change = Changes::default();
         if changed {
             change.previous_frame = Some(before);
-            change.dirty = 1 << index;
-            change.geometry = 1 << index;
-            change.resized = 1 << index;
+            change.dirty.insert(index);
+            change.geometry.insert(index);
+            change.resized.insert(index);
         }
         if self.pointer_window() == Some(index) {
             self.pointer = None;
@@ -427,19 +380,20 @@ impl Controller {
     }
     pub fn delegated_restore(&mut self, index: usize) -> Changes {
         let mut change = self.focus_or_restore(index);
-        if index < SLOT_COUNT {
-            change.geometry |= 1 << index;
-            change.restored |= 1 << index;
-            change.resized |= 1 << index;
+        if index < self.windows.len() {
+            change.geometry.insert(index);
+            change.restored.insert(index);
+            change.resized.insert(index);
         }
         change
     }
     pub fn pointer_down(&mut self, index: usize, x: i32, y: i32) -> Changes {
         let mut change = Changes::default();
-        if index >= SLOT_COUNT {
+        if index >= self.windows.len() {
             return change;
         }
-        change.dirty = (1 << self.active) | (1 << index);
+        change.dirty.insert(self.active);
+        change.dirty.insert(index);
         self.activate(index, false, &mut change);
         self.keyboard_focus = self.target_for_window(index, x, y);
         change.focus_mirror = Some(index);
@@ -526,10 +480,10 @@ impl Controller {
             return change;
         }
         change.previous_frame = Some(old);
-        change.dirty = 1 << index;
-        change.geometry = 1 << index;
+        change.dirty.insert(index);
+        change.geometry.insert(index);
         if matches!(pointer, Pointer::Resize { .. }) {
-            change.resized = 1 << index;
+            change.resized.insert(index);
         }
         self.activate(index, false, &mut change);
         change
@@ -553,6 +507,21 @@ impl Controller {
 mod tests {
     use super::*;
     const AREA: Rect = Rect::new(0, 0, 1280, 684);
+    #[test]
+    fn growth_keeps_routing_and_damage_for_high_indices() {
+        let mut windows = Controller::default();
+        assert!(windows.ensure(70));
+        for i in [1, 8, 16, 69] {
+            windows.window_mut(i).unwrap().bind_app(i as u32 + 1, c"App");
+            assert_eq!(Controller::index_for_target(Controller::taskbar_target(i)), Some(i));
+            assert!(windows.focus_or_restore(i).dirty.contains(i));
+        }
+        let id = windows.windows()[69].id().unwrap();
+        assert!(!windows.ensure(usize::MAX));
+        assert_eq!(windows.windows()[69].id(), Some(id));
+        assert!(windows.minimize(69).minimized.contains(69));
+        assert!(windows.focus_or_restore(69).dirty.contains(69));
+    }
     #[test]
     fn current_four_slot_focus_minimize_cycle_and_hosted_close_trace() {
         let mut windows = Controller::default();
@@ -621,20 +590,20 @@ mod tests {
         assert_eq!(windows.pointer_window(), None);
         windows.pointer_down(0, 647, 419);
         let resized = windows.pointer_release(700, 450, AREA, |_| panic!("resize uses bounds"));
-        assert_eq!(resized.resized, 1);
+        assert!(resized.resized.contains(0));
         assert_eq!(
             windows.windows()[0].geometry(),
             Rect::new(178, 172, 523, 279)
         );
         let unchanged = windows.pointer_release(900, 600, AREA, |_| panic!("released"));
-        assert_eq!(unchanged.dirty, 0);
+        assert!(!unchanged.dirty.any());
     }
     #[test]
     fn current_fullscreen_focus_and_chrome_ids_keep_slot_identity() {
         let mut windows = Controller::default();
         windows.window_mut(2).unwrap().bind_app(20, c"Game");
         windows.focus_or_restore(2);
-        for index in 0..SLOT_COUNT {
+        for index in 0..windows.windows().len() {
             for target in [
                 Controller::window_target(index),
                 Controller::close_target(index),
@@ -651,7 +620,7 @@ mod tests {
         let changed = windows.set_fullscreen(2, true, output, work);
         assert!(changed.full_damage);
         assert_eq!(windows.target_at(-100, 100), Some(Target::App2Window));
-        assert_eq!(windows.toggle_maximize(2, work).dirty, 0);
+        assert!(!windows.toggle_maximize(2, work).dirty.any());
         assert_eq!(
             windows.pointer_down(2, -100, 100).client_pointer_down,
             Some(2)

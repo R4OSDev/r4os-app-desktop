@@ -122,7 +122,7 @@ pub fn activate(state: &mut State<'_>, target: Target) -> Action {
         | Target::VolumeOutput1
         | Target::VolumeOutput2
         | Target::VolumeOutput3 => {
-            return Action::VolumeOutput(Some(target as usize - Target::VolumeOutput0 as usize));
+            return Action::VolumeOutput(Some(target.raw() - Target::VolumeOutput0.raw()));
         }
         Target::VolumeOutputPrevious => return Action::VolumePage(-1),
         Target::VolumeOutputNext => return Action::VolumePage(1),
@@ -141,12 +141,12 @@ pub fn activate(state: &mut State<'_>, target: Target) -> Action {
         Target::QuickShowDesktop => return Action::ShowDesktop,
         Target::QuickComputer => return Action::QuickComputer,
         _ => {
-            let id = target as u16;
-            if (80..=123).contains(&id) {
+            let id = target.raw();
+            if target.window_index().is_some() {
                 return Action::Window(target);
             }
             if (150..=181).contains(&id) {
-                return Action::Desktop(id as usize - Target::DesktopIcon1 as usize);
+                return Action::Desktop(id as usize - Target::DesktopIcon1.raw());
             }
             if let Some(value) = launch::menu_entry(&state.menu, target) {
                 let copied = Launch::menu(value).ok();
@@ -158,10 +158,9 @@ pub fn activate(state: &mut State<'_>, target: Target) -> Action {
     Action::None
 }
 fn cycle_focus(state: &mut State<'_>, backwards: bool) {
-    use Target::*;
     state.dialog_focus = match state.dialog {
         Dialog::Run => {
-            let targets = [RunInput, RunBrowse, RunOk, RunCancel];
+            let targets = [Target::RunInput, Target::RunBrowse, Target::RunOk, Target::RunCancel];
             let i = targets
                 .iter()
                 .position(|&v| v == state.dialog_focus)
@@ -169,26 +168,26 @@ fn cycle_focus(state: &mut State<'_>, backwards: bool) {
             targets[(i + if backwards { 3 } else { 1 }) % 4]
         }
         Dialog::Settings => {
-            if state.dialog_focus == SettingsOk {
-                SettingsCancel
+            if state.dialog_focus == Target::SettingsOk {
+                Target::SettingsCancel
             } else {
-                SettingsOk
+                Target::SettingsOk
             }
         }
         Dialog::Message | Dialog::Confirm(_) => match state.message.view().buttons {
-            Buttons::Ok => MessageOk,
+            Buttons::Ok => Target::MessageOk,
             Buttons::OkCancel => {
-                if state.dialog_focus == MessageOk {
-                    MessageNo
+                if state.dialog_focus == Target::MessageOk {
+                    Target::MessageNo
                 } else {
-                    MessageOk
+                    Target::MessageOk
                 }
             }
             Buttons::YesNo => {
-                if state.dialog_focus == MessageYes {
-                    MessageNo
+                if state.dialog_focus == Target::MessageYes {
+                    Target::MessageNo
                 } else {
-                    MessageYes
+                    Target::MessageYes
                 }
             }
         },
@@ -196,7 +195,7 @@ fn cycle_focus(state: &mut State<'_>, backwards: bool) {
     };
     state.message.focus = state.dialog_focus;
 }
-/// None leaves delivery to the window owner; Some(None) consumed the key.
+/// Target::None leaves delivery to the window owner; Some(Target::None) consumed the key.
 pub fn key(state: &mut State<'_>, value: u32) -> Option<Action> {
     let value = i32::try_from(value).ok()?;
     if state.audio.ui.popup_open {

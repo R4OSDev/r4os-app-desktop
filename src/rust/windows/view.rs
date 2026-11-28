@@ -89,21 +89,9 @@ pub fn chrome(
         )?;
         // Keep the native system buttons' own contrasting surfaces and glyphs.
         ui.text(title.x + 5, title.y + 6, text, text_color, color)?;
-        let max = if win.maximized() {
-            [
-                Target::TerminalMaxFull,
-                Target::WmMaxFull,
-                Target::App2MaxFull,
-                Target::App3MaxFull,
-            ][index]
-        } else {
-            [
-                Target::TerminalMaxNormal,
-                Target::WmMaxNormal,
-                Target::App2MaxNormal,
-                Target::App3MaxNormal,
-            ][index]
-        };
+        let max = Target::window(index, if win.maximized() {
+            crate::input::event::WindowPart::Restore
+        } else { crate::input::event::WindowPart::Maximize });
         let buttons = [
             (
                 Controller::close_target(index),

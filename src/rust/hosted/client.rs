@@ -144,17 +144,18 @@ impl Client {
     }
 }
 pub struct Clients {
-    slots: [Client; 4],
+    slots: crate::windows::slots::Slots<Client>,
 }
 impl Default for Clients {
     fn default() -> Self {
         Self {
-            slots: core::array::from_fn(|_| Client::default()),
+            slots: Default::default(),
         }
     }
 }
 impl Clients {
-    pub fn slots(&self) -> &[Client; 4] {
+    pub fn ensure(&mut self, len: usize) -> bool { self.slots.ensure(len) }
+    pub fn slots(&self) -> &[Client] {
         &self.slots
     }
     pub fn slot_mut(&mut self, index: usize) -> Option<&mut Client> {

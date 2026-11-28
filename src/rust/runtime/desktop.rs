@@ -128,7 +128,7 @@ struct Desktop<'a, 'input> {
     audio_io: super::audio_io::AudioIo<'a>,
     file_checks: super::file_checks::Owner<'a>,
     icon_io: super::icon_io::Owner<'a>,
-    hosted: Owned<hosted::State<'input>>,
+    hosted: Owned<hosted::State>,
     frames: Owned<Frames>,
     outputs: Owned<Manager<'a>>,
     primary: outputs::primary::Primary<'a>,
@@ -154,6 +154,7 @@ struct Desktop<'a, 'input> {
     dirty: Dirty,
     directory: a::DirectoryChangeCursor,
     directory_active: bool,
+    work_areas: crate::windows::slots::Slots<Rect>,
     width: i32,
     height: i32,
     revision: u64,
@@ -170,7 +171,6 @@ impl<'a, 'input> Desktop<'a, 'input> {
         services: &'a Services<'a>,
         expected: &'static StartupInfo<'static>,
         owner: a::ProgramProcessHandle,
-        events: &'input mut [a::ConsoleInputEvent],
         run: &'input mut [u8],
         time: Time,
     ) -> Result<Self> {
@@ -183,7 +183,7 @@ impl<'a, 'input> Desktop<'a, 'input> {
             "shell allocation",
         )?;
         let hosted = owned(
-            || hosted::State::new(events).map_err(|_| "hosted clients"),
+            || hosted::State::new().map_err(|_| "hosted clients"),
             "hosted allocation",
         )?;
         let frames = owned(
@@ -234,6 +234,7 @@ impl<'a, 'input> Desktop<'a, 'input> {
             dirty: Dirty::default(),
             directory: a::DirectoryChangeCursor::default(),
             directory_active: false,
+            work_areas: crate::windows::slots::Slots::from_fn(crate::windows::slots::INITIAL, |_| Rect::ZERO),
             width,
             height,
             revision: 0,
@@ -276,16 +277,26 @@ impl<'a, 'input> Desktop<'a, 'input> {
         self.hosted
             .changes(&change, session, env.app, time.tick, &mut self.dirty);
     }
-    fn areas(&self) -> [Rect; 4] {
-        core::array::from_fn(|i| {
-            layout::output(
-                &self.outputs,
-                self.hosted.model.windows.windows()[i].geometry(),
-                self.width,
-                self.height,
-            )
-            .1
-        })
+    fn ensure_window_storage(&mut self, len: usize) -> bool {
+        len <= i32::MAX as usize + 1 && self.work_areas.ensure_with(len, |_| Rect::ZERO) && self.loads.ensure(len) && self.windows.ensure(len)
+            && self.modes.ensure(len) && self.hosted.ensure(len)
+    }
+    fn refresh_window_inventory(&mut self, app: &App2<'_>) {
+        if !self.hosted.model.inventory.refresh(app) { return; }
+        let Some(current) = self.hosted.model.inventory.current() else { return; };
+        let needed = current.iter().filter(|row| {
+            row.info.app_class == a::ProgramInstanceClass::gui.0 &&
+                row.info.state == a::ProgramInstanceState::running.0 &&
+                row.info.flags & a::ProgramInstanceFlag::desktop_host == 0
+        }).filter_map(|row| usize::try_from(row.info.window_id).ok()).max();
+        if let Some(i) = needed.filter(|&i| i >= self.hosted.count()) {
+            self.ensure_window_storage(i + 1);
+        }
+    }
+    fn update_work_areas(&mut self) {
+        for (work, window) in self.work_areas.iter_mut().zip(self.hosted.model.windows.windows()) {
+            *work = layout::output(&self.outputs, window.geometry(), self.width, self.height).1;
+        }
     }
     fn initialize(&mut self, env: &Environment<'a>, session: &mut Session<'_, '_>, time: Time) {
         self.loads.stop_all(0);
@@ -301,7 +312,7 @@ impl<'a, 'input> Desktop<'a, 'input> {
         self.shell.load(env, self.width, self.height);
         self.file_checks.initialize(
             &env.system.files(),
-            self.shell.config.taskbar_clock && !self.hosted.terminal_mode,
+            self.shell.config.taskbar_clock && !self.hosted.terminal_index().is_some(),
             time.nanoseconds,
         );
         self.associations.load(&env.store);
@@ -312,7 +323,7 @@ impl<'a, 'input> Desktop<'a, 'input> {
             self.width,
             self.height,
         );
-        for i in 0..4 {
+        for i in 0..self.hosted.count() {
             self.hosted
                 .model
                 .windows
@@ -395,7 +406,7 @@ impl<'a, 'input> Desktop<'a, 'input> {
         self.hosted.bounds = DisplayBounds::new(desktop_bounds, self.width, self.height);
         if changed {
             let shift = self.outputs.translation;
-            for i in 0..4 {
+            for i in 0..self.hosted.count() {
                 let old = self.hosted.model.windows.windows()[i].geometry();
                 let layout = &self.outputs.layout;
                 let areas = |rect| layout::output(&self.outputs, rect, self.width, self.height);
@@ -421,9 +432,9 @@ impl<'a, 'input> Desktop<'a, 'input> {
                 if new != old {
                     self.changes(
                         Changes {
-                            geometry: 1 << i,
-                            resized: 1 << i,
-                            dirty: 1 << i,
+                            geometry: crate::windows::slots::WindowBits::one(i),
+                            resized: crate::windows::slots::WindowBits::one(i),
+                            dirty: crate::windows::slots::WindowBits::one(i),
                             previous_frame: Some(old),
                             ..Default::default()
                         },
@@ -491,7 +502,8 @@ impl<'a, 'input> Desktop<'a, 'input> {
             time.nanoseconds,
             self.input.last_input_ns,
         );
-        let areas = self.areas();
+        self.refresh_window_inventory(env.app);
+        self.update_work_areas();
         unsafe {
             self.hosted.synchronize(
                 env.app,
@@ -502,7 +514,7 @@ impl<'a, 'input> Desktop<'a, 'input> {
                 &mut self.dirty,
                 time.tick,
                 time.hz,
-                &areas,
+                &self.work_areas,
                 true,
                 self.shell.config.terminal_size,
                 self.shell.config.terminal_codepage,
@@ -558,7 +570,7 @@ impl<'a, 'input> Desktop<'a, 'input> {
             && window.visible()
             && !window.minimized()
             && !self.shell.blocked()
-            && !self.hosted.terminal_mode
+            && !self.hosted.terminal_index().is_some()
             && controller.keyboard_focus() == Windows::window_target(active))
         .then_some(active);
         if self.focus_observed != current_focus {
@@ -595,13 +607,13 @@ impl<'a, 'input> Desktop<'a, 'input> {
                 .finish_pointer(index, request, time.tick.max(1), result);
         }
         self.poll_loads(env, session, programs, time, false);
-        let mirrored = core::array::from_fn(|i| self.hosted.mirror.mirrored(i));
+        let mirrored = |i| self.hosted.mirror.mirrored(i);
         let specs = WindowImages::specifications(
             &self.hosted.model.windows,
             &self.hosted.model.clients,
             mirrored,
             self.hosted.mirror.gate.available(),
-            self.hosted.terminal_mode,
+            self.hosted.terminal_index().is_some(),
             bindings::for_refresh(
                 self.outputs.active(),
                 || {
@@ -644,7 +656,7 @@ impl<'a, 'input> Desktop<'a, 'input> {
             self.bar();
         }
         let clock_visible = self.shell.config.taskbar_clock
-            && !self.hosted.terminal_mode
+            && !self.hosted.terminal_index().is_some()
             && shell::taskbar_view::visible(
                 self.hosted.model.windows.windows(),
                 self.hosted.model.windows.active(),
@@ -802,7 +814,7 @@ impl<'a, 'input> Desktop<'a, 'input> {
         } else {
             [None; 4]
         };
-        let work_areas = self.areas();
+        self.update_work_areas();
         let mut view = diagnostics::runtime::View {
             hosted: &mut self.hosted,
             shell: &mut self.shell,
@@ -810,7 +822,7 @@ impl<'a, 'input> Desktop<'a, 'input> {
             tray: &self.tray,
             input: &self.input,
             status: &self.status,
-            work_areas,
+            work_areas: &self.work_areas,
             width: self.width,
             height: self.height,
             output_captures,
@@ -900,7 +912,7 @@ impl<'a, 'input> Desktop<'a, 'input> {
     fn cursor(&mut self, env: &Environment<'a>, time: Time) {
         let mut info = a::DisplayCursorInfo::default();
         let mut native = Native(env.graphics);
-        let wanted = !self.hosted.terminal_mode
+        let wanted = !self.hosted.terminal_index().is_some()
             && !self.input.pointer_capture.relative()
             && native.info(&mut info) == a::gfx_output_ok
             && self
@@ -958,7 +970,7 @@ impl<'a, 'input> Desktop<'a, 'input> {
         let pointer = CaptureCursor {
             x: self.input.cursor.x,
             y: self.input.cursor.y,
-            visible: !self.hosted.terminal_mode && !self.input.pointer_capture.relative(),
+            visible: !self.hosted.terminal_index().is_some() && !self.input.pointer_capture.relative(),
             separate: !self.cursor.software(),
         };
         for slot in &mut self.outputs.slots {
@@ -1051,7 +1063,7 @@ impl<'a, 'input> Desktop<'a, 'input> {
         }
         let software_cursor = self.cursor.software()
             && !self.cursor.clean_pending()
-            && !self.hosted.terminal_mode
+            && !self.hosted.terminal_index().is_some()
             && !self.input.pointer_capture.relative();
         let mut scene = views::scene(
             self.width,
@@ -1189,7 +1201,7 @@ impl<'a, 'input> Desktop<'a, 'input> {
                     result.generation,
                     timing,
                     accepted,
-                    result.completion.cull.rendered_windows & (1 << i) != 0,
+                    result.completion.cull.rendered_windows.contains(i),
                     self.frames.software.window_reuses,
                     self.frames.software.cache.reserved(),
                 );
@@ -1197,7 +1209,7 @@ impl<'a, 'input> Desktop<'a, 'input> {
             if accepted {
                 if action_frame {
                     self.modes.actions.software_composed(
-                        result.completion.cull.rendered_windows,
+                        &result.completion.cull.rendered_windows,
                         Rect::new(0, 0, self.width, self.height),
                         &regions[..count],
                     );
@@ -1205,7 +1217,7 @@ impl<'a, 'input> Desktop<'a, 'input> {
                 if let (Some(timing), Some((frame, client, generation, _))) = (
                     result.timing,
                     trace_input.filter(|(_, _, _, i)| {
-                        result.completion.cull.rendered_windows & (1u8 << i) != 0
+                        result.completion.cull.rendered_windows.contains(*i)
                     }),
                 ) {
                     let ticks = if self.cursor_queued_tick != 0 {
@@ -1319,14 +1331,7 @@ impl<'a, 'input> Desktop<'a, 'input> {
                 MessageKind::Error,
                 b"Program header could not be read or is invalid.".as_slice(),
             ),
-            Failure::WindowCapacity { console } => (
-                MessageKind::Warning,
-                if console {
-                    b"No free console window slot is available.".as_slice()
-                } else {
-                    b"No free GUI window slot is available.".as_slice()
-                },
-            ),
+            Failure::Memory => (MessageKind::Error, b"Not enough memory to open another window.".as_slice()),
             Failure::Attachment => (
                 MessageKind::Error,
                 b"Program started but its window could not be attached.".as_slice(),
@@ -1412,7 +1417,8 @@ impl<'a, 'input> Desktop<'a, 'input> {
                 }
             }
             Action::TerminalMode => {
-                if self
+                let needed = self.hosted.choose_slot(true) + 1;
+                if !self.ensure_window_storage(needed) || self
                     .hosted
                     .enter_terminal(programs, env.app, session, time.tick, &mut self.dirty)
                     .is_err()
@@ -1420,7 +1426,7 @@ impl<'a, 'input> Desktop<'a, 'input> {
                     self.message(
                         MessageKind::Warning,
                         b"Terminal Mode",
-                        b"Close desktop apps before switching to Terminal Mode.",
+                        b"The terminal session could not be opened.",
                     );
                 }
             }
@@ -1577,7 +1583,7 @@ impl<'a, 'input> Desktop<'a, 'input> {
             && !self.shell.blocked()
             && self.hosted.active_console().is_some()
         {
-            for i in 0..4 {
+            for i in 0..self.hosted.count() {
                 if self.hosted.model.windows.windows()[i].kind() == Kind::Terminal {
                     self.hosted.close_window(
                         i,
@@ -1594,7 +1600,7 @@ impl<'a, 'input> Desktop<'a, 'input> {
         // The original terminal mode consumes every key even while its
         // console is still starting. A temporarily missing client must not
         // dispatch Run, Start or Escape into the hidden desktop shell.
-        if self.hosted.terminal_mode {
+        if self.hosted.terminal_index().is_some() {
             if !self.hosted.console_scroll_key(value, &mut self.dirty) {
                 self.hosted
                     .console_key(env.app, session, value, &mut self.dirty);
@@ -1629,8 +1635,8 @@ impl<'a, 'input> Desktop<'a, 'input> {
                 self.hosted.model.windows.active(),
             ))),
             key::R4SdkGuiKey_escape => {
-                if self.hosted.terminal_mode {
-                    self.hosted.terminal_mode = false;
+                if self.hosted.terminal_index().is_some() {
+                    self.shell.close_top();
                     self.full();
                 } else {
                     self.shell.close_top();
@@ -1700,7 +1706,7 @@ impl<'a, 'input> Desktop<'a, 'input> {
             || window.minimized()
             || window.close_requested().is_some()
             || self.shell.blocked()
-            || self.hosted.terminal_mode
+            || self.hosted.terminal_index().is_some()
         {
             self.cancel_delegated_pointer(session, time.tick);
             return a::desktop_action_result_stale;
@@ -1813,7 +1819,7 @@ impl<'a, 'input> Desktop<'a, 'input> {
         let was_active = self.input.pointer_capture.active();
         let windows = &self.hosted.model.windows;
         let clients = &self.hosted.model.clients;
-        let blocked = self.shell.blocked() || self.hosted.terminal_mode;
+        let blocked = self.shell.blocked() || self.hosted.terminal_index().is_some();
         let mut broker_lost = false;
         let changed = self.input.pointer_capture.sync(
             &mut input::pointer_capture::Native(session),
@@ -2322,7 +2328,7 @@ impl<'a, 'input> Desktop<'a, 'input> {
             );
             let diagnostic = if self.diagnostics.pending() {
                 if let Some(time) = time {
-                    let areas = self.areas();
+                    self.update_work_areas();
                     let bounds = self.hosted.bounds;
                     unsafe {
                         self.hosted.model.synchronize(
@@ -2335,7 +2341,7 @@ impl<'a, 'input> Desktop<'a, 'input> {
                             time.tick,
                             time.hz,
                             0,
-                            &areas,
+                            &self.work_areas,
                             bounds,
                         );
                     }
@@ -2346,7 +2352,7 @@ impl<'a, 'input> Desktop<'a, 'input> {
                         tray: &self.tray,
                         input: &self.input,
                         status: &self.status,
-                        work_areas: areas,
+                        work_areas: &self.work_areas,
                         width: self.width,
                         height: self.height,
                         output_captures: [None; 4],
@@ -2398,7 +2404,7 @@ impl<'a, 'input> Desktop<'a, 'input> {
             let mut clients = true;
             if self.windows.detached() && outputs {
                 let mut reader = SessionReader::new(session);
-                for i in 0..4 {
+                for i in 0..self.hosted.count() {
                     clients &= self
                         .hosted
                         .model
@@ -2492,18 +2498,6 @@ impl bootstrap::Body for Coordinator {
                 return 2;
             }
         };
-        let mut events = Vec::new();
-        if events
-            .try_reserve_exact(4 * input::console::CAPACITY)
-            .is_err()
-        {
-            app.write("Desktop: input allocation failed\n");
-            return 2;
-        }
-        events.resize(
-            4 * input::console::CAPACITY,
-            a::ConsoleInputEvent::default(),
-        );
         let mut run = [0; 128];
         let services = match Services::new2(app) {
             Ok(v) => v,
@@ -2516,7 +2510,6 @@ impl bootstrap::Body for Coordinator {
                     &services,
                     self.expected,
                     host.owner(),
-                    &mut events,
                     &mut run,
                     time,
                 )

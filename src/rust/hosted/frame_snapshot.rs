@@ -1528,11 +1528,11 @@ pub(crate) mod tests {
                        managed,
                        available,
                        primary: Option<u32>,
-                       mirrored| {
+                       mirrored: [bool; 4]| {
             Set::<NativeMemory>::specifications(
                 windows,
                 clients,
-                mirrored,
+                |i| mirrored[i],
                 available,
                 false,
                 bindings::for_refresh(
@@ -1547,7 +1547,7 @@ pub(crate) mod tests {
                     },
                 ),
             )
-            .map(|s| s.map(|s| s.config.output.connector_id))
+            .into_iter().map(|s| s.map(|s| s.config.output.connector_id)).collect::<alloc::vec::Vec<_>>()
         };
         let all = [true; 4];
         assert_eq!(

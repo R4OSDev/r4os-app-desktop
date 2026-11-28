@@ -67,7 +67,7 @@ impl<'loan, 'app, 'storage> Host<'loan, 'app, 'storage> {
         };
     }
     pub fn associate(&mut self, handle: &a::ProgramProcessHandle, index: usize) -> i32 {
-        if !super::process::valid(*handle) || index >= 4 {
+        if !super::process::valid(*handle) || index > i32::MAX as usize {
             return a::program_handle_error_stale;
         }
         unsafe {
@@ -94,7 +94,7 @@ impl<'loan, 'app, 'storage> Host<'loan, 'app, 'storage> {
         owner: a::ProgramProcessHandle,
         index: usize,
     ) -> Option<a::GuiWindowAppearance> {
-        if !super::process::valid(owner) || index >= 4 {
+        if !super::process::valid(owner) || index > i32::MAX as usize {
             return None;
         }
         let mut identity = a::GuiPointerWindowIdentity::default();

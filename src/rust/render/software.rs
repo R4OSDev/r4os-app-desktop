@@ -1,6 +1,7 @@
 //! Ordered CPU composition through the unchanged R4GFX COLOR_V1 provider.
 //! SDR opaque copies retain the existing partial-tile fast path. Other
 //! pixels keep linear FP16 precision until the final output conversion.
+use crate::windows::slots::Slots;
 use super::{
     geometry::Rect,
     layers::{CAPACITY, Cache, Command, Entry, Mode},
@@ -58,6 +59,7 @@ pub struct Capture<'owner, 'frame> {
 }
 impl Capture<'_, '_> {
     pub(crate) fn place_window(&mut self, index: usize, source: Option<WindowPixels>, bounds: Rect, damage: Rect) -> Result<bool> {
+        if !self.owner.windows.ensure(index + 1) { return Ok(false); }
         if source.is_some() && self.owner.windows[index] == source &&
             self.owner.cache.place(64 + index as u32, bounds, damage)? {
             self.owner.window_reuses = self.owner.window_reuses.saturating_add(1);
@@ -69,7 +71,7 @@ impl Capture<'_, '_> {
     pub(crate) fn remember_window(&mut self, index: usize, source: Option<WindowPixels>, bounds: Rect, damage: Rect) {
         // A clipped or partial repaint cannot certify all local pixels.
         if intersect(self.owner.cache.screen(), bounds) == Some(bounds) && intersect(damage, bounds) == Some(bounds) {
-            self.owner.windows[index] = source;
+            if let Some(slot) = self.owner.windows.get_mut(index) { *slot = source; }
         }
     }
     pub(crate) fn background(&mut self, bounds: Rect, damage: Rect, rgb: u32) -> Result<()> {
@@ -275,7 +277,7 @@ pub(crate) struct WindowPixels {
     pub font_revision: u32,
 }
 pub struct Owner {
-    windows: [Option<WindowPixels>; 4],
+    windows: Slots<Option<WindowPixels>>,
     pub window_reuses: u64,
     background: Option<u32>,
     pub cache: Cache,
@@ -286,7 +288,7 @@ pub struct Owner {
 impl Owner {
     pub fn new(budget: usize) -> Result<Self> {
         Ok(Self {
-            windows: [None; 4],
+            windows: Slots::default(),
             window_reuses: 0,
             background: None,
             cache: Cache::new(budget)?,

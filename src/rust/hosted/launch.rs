@@ -17,9 +17,9 @@ pub fn preferred_frame(path: &FilePath) -> Option<(i32, i32)> {
 
 #[derive(Debug)]
 pub enum Failure {
+    Memory,
     Path(path::Error),
     Classification(storage::Error),
-    WindowCapacity { console: bool },
     Arguments,
     Loader(storage::Error),
     Attachment,
@@ -29,7 +29,7 @@ impl From<Failure> for storage::Error {
     fn from(value: Failure) -> Self {
         match value {
             Failure::Classification(error) | Failure::Loader(error) => error,
-            Failure::WindowCapacity { .. } => Self::Raw(a::program_handle_error_would_block),
+            Failure::Memory => Self::Raw(a::program_handle_error_no_memory),
             Failure::Arguments => Self::Length,
             Failure::Path(_) | Failure::Attachment => Self::InvalidProvider,
         }

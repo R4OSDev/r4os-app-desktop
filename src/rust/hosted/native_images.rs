@@ -1,5 +1,6 @@
 //! Main-task read ledger for native composition. The worker receives only
 //! immutable BO metadata; no window/frame reference crosses the task boundary.
+use crate::windows::slots::Slots;
 use super::{
     window_image::{Identity, Memory},
     window_set::Set,
@@ -21,7 +22,7 @@ struct Read {
     identity: Identity,
 }
 pub struct Reads {
-    entries: [Option<Read>; crate::windows::controller::SLOT_COUNT],
+    entries: Slots<Option<Read>>,
     pub captured: u64,
     pub completed: u64,
     pub failed: u64,
@@ -29,7 +30,7 @@ pub struct Reads {
 impl Default for Reads {
     fn default() -> Self {
         Self {
-            entries: [None; crate::windows::controller::SLOT_COUNT],
+            entries: Slots::default(),
             captured: 0,
             completed: 0,
             failed: 0,
@@ -40,8 +41,8 @@ impl Reads {
     pub fn empty(&self) -> bool {
         self.entries.iter().all(Option::is_none)
     }
-    pub fn available<M: Memory>(&self, windows: &mut Set<M, Consumer>) -> [bool; 4] {
-        core::array::from_fn(|i| windows.front(i).is_some())
+    pub fn available<M: Memory>(&self, windows: &mut Set<M, Consumer>) -> alloc::vec::Vec<bool> {
+        (0..windows.len()).map(|i| windows.front(i).is_some()).collect()
     }
     /// The caller keeps this ledger and the windows resident until each read
     /// is returned after physical retirement, including failed preparation.
@@ -83,11 +84,8 @@ impl Reads {
                 Err(Error::State)
             };
         }
-        let slot = self
-            .entries
-            .iter()
-            .position(Option::is_none)
-            .ok_or(Error::Capacity)?;
+        let slot = self.entries.iter().position(Option::is_none).unwrap_or(self.entries.len());
+        if !self.entries.ensure(slot + 1) { return Err(Error::Capacity); }
         let source = External {
             reference: *frame.reference(),
             descriptor: frame.message().descriptor,

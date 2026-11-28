@@ -1,5 +1,6 @@
 //! Bounded asynchronous WINSVC mode work. One exact transaction is in flight;
 //! received mode intents and retained ACKs remain separate from local geometry.
+use crate::windows::slots::Slots;
 use super::actions::Actions;
 use super::process::Programs;
 use super::{process, runtime::State};
@@ -18,7 +19,7 @@ struct Slot {
 }
 #[derive(Default)]
 pub struct Modes {
-    slots: [Slot; 4],
+    slots: Slots<Slot>,
     cursor: usize,
     last_tick: Option<u64>,
     pending: bool,
@@ -30,6 +31,7 @@ struct Intent {
     mode: u32,
 }
 impl Modes {
+    pub fn ensure(&mut self, len: usize) -> bool { self.slots.ensure(len) && self.actions.ensure(len) }
     pub fn busy(&self) -> bool {
         self.pending
     }
@@ -82,7 +84,7 @@ impl Modes {
             self.slots[index].exchange.mode = request.mode
         }
         self.slots[index].next_tick = tick.saturating_add(interval);
-        self.cursor = (index + 1) % 4;
+        self.cursor = (index + 1) % self.slots.len();
     }
     fn finish(
         &mut self,
@@ -161,7 +163,7 @@ impl Modes {
     }
     pub fn synchronize(
         &mut self,
-        hosted: &mut State<'_>,
+        hosted: &mut State,
         manager: &Manager<'_>,
         host: &mut Host<'_>,
         app: &App2<'_>,
@@ -189,10 +191,10 @@ impl Modes {
         // is unavailable; such a reply cannot mutate any window.
         match host.mode_poll() {
             Ok(Some(done))
-                if hosted.mirror.gate.available() && !hosted.terminal_mode && host.claimed() =>
+                if hosted.mirror.gate.available() && !hosted.terminal_index().is_some() && host.claimed() =>
             {
                 let i = done.request.previous.mode.identity.window_id as usize;
-                if i >= 4 {
+                if i >= self.slots.len() {
                     let _ = host.close();
                     self.pending = host.mode_busy();
                     return false;
@@ -217,7 +219,7 @@ impl Modes {
                                 .model
                                 .windows
                                 .set_fullscreen(i, intent.mode == 1, output, work);
-                        changed |= change.dirty != 0;
+                        changed |= change.dirty.any();
                         hosted.changes(&change, session, app, tick, dirty);
                         self.applied(intent);
                         true
@@ -254,7 +256,7 @@ impl Modes {
         if self.pending
             || !host.claimed()
             || !hosted.mirror.gate.available()
-            || hosted.terminal_mode
+            || hosted.terminal_index().is_some()
         {
             return changed;
         }
@@ -267,14 +269,14 @@ impl Modes {
             && window.visible()
             && !window.minimized()
             && !focus_blocked
-            && !hosted.terminal_mode
+            && !hosted.terminal_index().is_some()
             && controller.keyboard_focus()
                 == crate::windows::controller::Controller::window_target(active))
         .then_some(active);
         let current_input_revision =
             input_revision.saturating_add(u64::from(current_focus != focus_index));
-        for offset in 0..4 {
-            let i = (self.cursor + offset) % 4;
+        for offset in 0..self.slots.len() {
+            let i = (self.cursor + offset) % self.slots.len();
             let owner = hosted.model.clients.slots()[i].handle();
             let win = &hosted.model.windows.windows()[i];
             // A closing owner may still owe an already-applied exact ACK.
@@ -348,7 +350,7 @@ mod tests {
         let mut modes = Modes::default();
         let mut calls = 0;
         for tick in 0..32 {
-            for i in 0..4 {
+            for i in 0..modes.slots.len() {
                 if let Some(r) = modes.request(i, handle(i as u32 + 1), true, 0, handle(88), tick) {
                     calls += 1;
                     modes.sent(i, r, tick, 50);

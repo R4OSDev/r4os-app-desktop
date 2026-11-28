@@ -12,7 +12,7 @@ use crate::{
 pub fn scene<'a>(
     width: i32,
     height: i32,
-    hosted: &'a hosted::State<'_>,
+    hosted: &'a hosted::State,
     shell: &'a State<'_>,
     input: &'a input::State,
     tray: &'a Mirror,

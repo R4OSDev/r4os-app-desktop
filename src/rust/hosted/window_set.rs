@@ -1,5 +1,6 @@
 //! Main-task connection between WINSVC publication, hosted lifecycle and CPU
 //! capture. Four independent surface owners never borrow the window model.
+use crate::windows::slots::Slots;
 use super::{
     client::Clients,
     model::GraphicsRetirement,
@@ -154,7 +155,8 @@ pub fn specification(
     })
 }
 pub struct Set<M: Memory, R: Receipt = NoReceipt> {
-    windows: [Window<M, R>; 4],
+    memory: M,
+    windows: Slots<Window<M, R>>,
 }
 impl<M: Memory, R: Receipt> Set<M, R> {
     pub fn new(memory: M) -> Self
@@ -162,18 +164,23 @@ impl<M: Memory, R: Receipt> Set<M, R> {
         M: Clone,
     {
         Self {
-            windows: core::array::from_fn(|_| Window::new(memory.clone())),
+            windows: Slots::from_fn(crate::windows::slots::INITIAL, |_| Window::new(memory.clone())),
+            memory,
         }
+    }
+    pub fn len(&self) -> usize { self.windows.len() }
+    pub fn ensure(&mut self, len: usize) -> bool where M: Clone {
+        self.windows.ensure_with(len, |_| Window::new(self.memory.clone()))
     }
     pub fn specifications(
         windows: &Controller,
         clients: &Clients,
-        mirrored: [bool; 4],
+        mirrored: impl Fn(usize) -> bool,
         available: bool,
         terminal_mode: bool,
         mut binding: impl FnMut(Rect) -> Option<Binding>,
-    ) -> [Option<Spec>; 4] {
-        core::array::from_fn(|i| {
+    ) -> alloc::vec::Vec<Option<Spec>> {
+        (0..windows.windows().len()).map(|i| {
             if clients.slots()[i].retiring() {
                 None
             } else {
@@ -181,24 +188,25 @@ impl<M: Memory, R: Receipt> Set<M, R> {
                     &windows.windows()[i],
                     clients.slots()[i].handle(),
                     i,
-                    mirrored[i],
+                    mirrored(i),
                     available,
                     terminal_mode,
                     &mut binding,
                 )
             }
-        })
+        }).collect()
     }
     pub fn poll(
         &mut self,
         desktop: a::ProgramProcessHandle,
-        wanted: [Option<Spec>; 4],
+        wanted: impl AsRef<[Option<Spec>]>,
         transport: &mut impl Transport,
         windows: &Controller,
         dirty: &mut Dirty,
     ) -> bool {
+        let wanted = wanted.as_ref();
         let mut changed = false;
-        for (i, owner) in self.windows.iter_mut().enumerate() {
+        for (i, owner) in self.windows.iter_mut().take(wanted.len()).enumerate() {
             let before = owner.front_message();
             owner.poll(desktop, i as u32, wanted[i], transport);
             let after = owner.front_message();
@@ -267,8 +275,8 @@ impl<M: Memory, R: Receipt> Set<M, R> {
     }
     /// The returned short exclusive loans prevent polling/reset while CPU
     /// capture consumes them. Capture ends every reader before returning.
-    pub fn cpu_fronts(&mut self) -> [Option<&mut dyn ExternalFrame>; 4] {
-        self.windows.each_mut().map(|window| {
+    pub fn cpu_fronts(&mut self) -> alloc::vec::Vec<Option<&mut dyn ExternalFrame>> {
+        self.windows.iter_mut().map(|window| {
             window.front().and_then(|frame| {
                 if frame.cpu_image().is_some() {
                     Some(frame as &mut dyn ExternalFrame)
@@ -276,7 +284,7 @@ impl<M: Memory, R: Receipt> Set<M, R> {
                     None
                 }
             })
-        })
+        }).collect()
     }
 }
 impl<M: Memory, R: Receipt> GraphicsRetirement for Set<M, R> {

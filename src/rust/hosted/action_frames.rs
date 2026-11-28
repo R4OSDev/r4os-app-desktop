@@ -27,7 +27,7 @@ impl Actions {
     fn eligible(
         &self,
         index: usize,
-        mask: u8,
+        mask: &crate::windows::slots::WindowBits,
         bounds: Rect,
         damage: &[Rect],
     ) -> Option<(u64, bool)> {
@@ -49,14 +49,14 @@ impl Actions {
         }
         let invisible = s.info.flags & 2 != 0;
         if invisible {
-            return (mask & (1 << index) == 0
+            return (!mask.contains(index)
                 && self.slots[index]
                     .receipt
                     .is_some_and(|r| r.result == 0 && r.applied.view_revision == s.view_revision))
             .then_some((0, true));
         }
         let generation = self.scene_generations[index];
-        (mask & (1 << index) != 0
+        (mask.contains(index)
             && s.candidate_generation > s.frame_before
             && generation >= s.candidate_generation)
             .then_some((generation, false))
@@ -78,8 +78,8 @@ impl Actions {
             };
         self.native[index] = None;
     }
-    pub fn software_composed(&mut self, mask: u8, bounds: Rect, damage: &[Rect]) {
-        for i in 0..4 {
+    pub fn software_composed(&mut self, mask: &crate::windows::slots::WindowBits, bounds: Rect, damage: &[Rect]) {
+        for i in 0..self.slots.len() {
             if let Some((generation, invisible)) = self.eligible(i, mask, bounds, damage) {
                 self.composed(i, generation, invisible);
             }
@@ -90,11 +90,11 @@ impl Actions {
         output: usize,
         key: CleanFrame,
         execution: Execution,
-        mask: u8,
+        mask: &crate::windows::slots::WindowBits,
         bounds: Rect,
         damage: &[Rect],
     ) {
-        for i in 0..4 {
+        for i in 0..self.slots.len() {
             if self.native[i].is_some() {
                 continue;
             }
@@ -117,7 +117,7 @@ impl Actions {
         target: a::GfxOutputTarget,
         execution: Execution,
     ) {
-        for i in 0..4 {
+        for i in 0..self.slots.len() {
             let Some(pending) = self.native[i] else {
                 continue;
             };

@@ -324,7 +324,7 @@ impl Frames {
                             index,
                             key,
                             output.execution_observation(),
-                            stats.rendered_windows,
+                            &stats.rendered_windows,
                             bounds,
                             damage.as_slice(),
                         );
@@ -357,7 +357,7 @@ impl Frames {
                     Ok((completed, repair)) => {
                         if let Some(tracker) = proof.as_deref_mut() {
                             tracker.software_composed(
-                                completed.cull.rendered_windows,
+                                &completed.cull.rendered_windows,
                                 bounds,
                                 repair.as_slice(),
                             );
@@ -442,7 +442,7 @@ impl Frames {
                     16,
                     key,
                     output.execution_observation(),
-                    stats.rendered_windows,
+                    &stats.rendered_windows,
                     Rect::new(0, 0, scene.width, scene.height),
                     regions,
                 );

@@ -67,13 +67,13 @@ pub enum Overlay<'a> {
 pub struct Hosted<'a> {
     pub windows: &'a Controller,
     pub clients: &'a Clients,
-    pub consoles: &'a [Snapshot; 4],
-    pub texts: &'a [Surface; 4],
+    pub consoles: &'a [Snapshot],
+    pub texts: &'a [Surface],
     pub console_title: &'a [u8],
     pub console_path: &'a [u8],
     pub console_args: &'a [u8],
     pub font: u32,
-    pub terminal_mode: bool,
+    pub terminal: Option<usize>,
     pub blink: bool,
 }
 pub struct Shell<'a> {
@@ -116,7 +116,7 @@ pub struct Scene<'a> {
 }
 #[derive(Default)]
 pub struct Stats {
-    pub rendered_windows: u8,
+    pub rendered_windows: crate::windows::slots::WindowBits,
 }
 pub struct Completed {
     pub cull: Stats,
@@ -163,11 +163,11 @@ pub(crate) trait Capture {
     }
     fn external(&mut self, window: usize, key: u32, bounds: Rect, damage: &[Rect]) -> Result<()>;
 }
-struct CpuCapture<'o, 'f> {
+struct CpuCapture<'o, 'f, 's> {
     capture: software::Capture<'o, 'f>,
-    external: [Option<&'f mut dyn ExternalFrame>; 4],
+    external: &'s mut [Option<&'f mut dyn ExternalFrame>],
 }
-impl Capture for CpuCapture<'_, '_> {
+impl Capture for CpuCapture<'_, '_, '_> {
     fn place_window(&mut self, index: usize, source: Option<software::WindowPixels>, bounds: Rect, damage: Rect) -> Result<bool> {
         self.capture.place_window(index, source, bounds, damage)
     }
@@ -197,7 +197,7 @@ impl Capture for CpuCapture<'_, '_> {
         self.capture.paint_filled(key, bounds, damage, rgb, paint)
     }
     fn external(&mut self, window: usize, key: u32, bounds: Rect, damage: &[Rect]) -> Result<()> {
-        if let Some(frame) = self.external[window].take() {
+        if let Some(frame) = self.external.get_mut(window).and_then(Option::take) {
             self.capture.external(key, bounds, damage, frame)?;
         }
         Ok(())
@@ -310,7 +310,7 @@ pub unsafe fn compose<'frames>(
     colors: &impl Colors,
     target: &mut CpuScene<'_>,
     scene: &Scene<'_>,
-    external: [Option<&'frames mut dyn ExternalFrame>; 4],
+    mut external: impl AsMut<[Option<&'frames mut dyn ExternalFrame>]>,
     damage: &[Rect],
     cache: &mut Cache,
     fonts: &mut impl Fonts,
@@ -318,7 +318,8 @@ pub unsafe fn compose<'frames>(
     shapes: &mut impl Shapes,
     raster_complete: impl FnOnce(),
 ) -> Result<Completed> {
-    let is_external = external.each_ref().map(Option::is_some);
+    let external = external.as_mut();
+    let is_external: alloc::vec::Vec<_> = external.iter().map(Option::is_some).collect();
     let mut capture = CpuCapture {
         capture: owner.capture(target.full_rect())?,
         external,
@@ -345,7 +346,7 @@ pub unsafe fn compose<'frames>(
 pub(crate) unsafe fn draw(
     capture: &mut impl Capture,
     desktop: Rect,
-    is_external: [bool; 4],
+    is_external: impl AsRef<[bool]>,
     scene: &Scene<'_>,
     damage: &[Rect],
     cache: &mut Cache,
@@ -377,16 +378,15 @@ pub(crate) unsafe fn draw(
         }
         return Ok(Stats::default());
     }
-    let frames =
-        core::array::from_fn::<_, 4, _>(|i| scene.hosted.clients.slots()[i].frames().view());
+    let is_external = is_external.as_ref();
     let mut stats = Stats::default();
     let shell = &scene.shell;
     let input = &scene.input;
     let hosted = &scene.hosted;
     let windows = hosted.windows.windows();
     let active = hosted.windows.active();
-    if hosted.terminal_mode {
-        let snapshot = &hosted.consoles[0];
+    if let Some(i) = hosted.terminal {
+        let snapshot = &hosted.consoles[i];
         let state = if snapshot.valid {
             snapshot.state
         } else {
@@ -411,7 +411,7 @@ pub(crate) unsafe fn draw(
             let cover = Cover::new(
                 scene.path,
                 windows.get(active),
-                frames.get(active).is_some_and(|f| f.valid),
+                hosted.clients.slots().get(active).is_some_and(|client| client.frames().view().valid),
                 is_external.get(active).copied().unwrap_or(false),
                 d,
                 d,
@@ -516,9 +516,10 @@ pub(crate) unsafe fn draw(
                 {
                     continue;
                 }
-                let committed = &frames[i];
+                let frame = scene.hosted.clients.slots()[i].frames().view();
+                let committed = &frame;
                 let owner = committed.info.owner;
-                let source = if scene.path == Path::PrimaryCpu && !is_external[i] &&
+                let source = if scene.path == Path::PrimaryCpu && !is_external.get(i).copied().unwrap_or(false) &&
                     window.kind() == crate::windows::window::Kind::App && !window.starting() &&
                     window.close_requested().is_none() && committed.valid && !committed.commands.is_empty() &&
                     committed.info.committed_generation != 0 && owner.instance_id == window.instance_id() &&
@@ -533,7 +534,7 @@ pub(crate) unsafe fn draw(
                 } else { None };
                 if capture.place_window(i, source, bounds, d)? {
                     if window.client_surface().rect.intersects(d) {
-                        stats.rendered_windows |= 1 << i;
+                        stats.rendered_windows.insert(i);
                     }
                     continue;
                 }
@@ -552,9 +553,9 @@ pub(crate) unsafe fn draw(
                                 window,
                                 i,
                                 i == active,
-                                &frames[i],
+                                &frame,
                                 &hosted.texts[i],
-                                is_external[i],
+                                is_external.get(i).copied().unwrap_or(false),
                                 window_view::Console {
                                     title: hosted.console_title,
                                     path: hosted.console_path,
@@ -569,13 +570,13 @@ pub(crate) unsafe fn draw(
                             )
                         }?;
                         if replay.any {
-                            stats.rendered_windows |= 1u8 << i;
+                            stats.rendered_windows.insert(i);
                         }
                         Ok(())
                     },
                 )?;
                 capture.remember_window(i, source, bounds, d);
-                if is_external[i] {
+                if is_external.get(i).copied().unwrap_or(false) {
                     external_regions[n] = d;
                     n += 1;
                 }

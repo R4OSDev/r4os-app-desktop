@@ -147,7 +147,7 @@ unsafe fn synchronize_observed(
                     Ok(()) => {
                         window.request_close(now);
                         Outcome::Closing {
-                            leave_terminal_mode: return_console && index == 0,
+                            leave_terminal_mode: return_console,
                         }
                     }
                     Err(Error::Raw(code)) if gone(code) => retire(client, window, last_global_exit),

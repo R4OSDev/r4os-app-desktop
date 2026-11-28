@@ -325,8 +325,8 @@ fn frame_damage(
     use compositor::{Hosted, Interaction, Overlay, Shell};
     let controller = Controller::default();
     let clients = Clients::default();
-    let consoles = core::array::from_fn(|_| Snapshot::new().unwrap());
-    let texts = core::array::from_fn(|_| Surface::default());
+    let consoles = core::array::from_fn::<_, 4, _>(|_| Snapshot::new().unwrap());
+    let texts = core::array::from_fn::<_, 4, _>(|_| Surface::default());
     let config = Config::default();
     let items = Items::new().unwrap();
     let quick = Bar::defaults();
@@ -347,7 +347,7 @@ fn frame_damage(
             console_path: b"",
             console_args: b"",
             font: a::gui_font_builtin_id,
-            terminal_mode: false,
+            terminal: None,
             blink: false,
         },
         shell: Shell {

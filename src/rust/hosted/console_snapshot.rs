@@ -72,7 +72,21 @@ fn buffer() -> Result<Vec<u8>> {
 }
 impl Snapshot {
     pub fn new() -> Result<Self> {
-        Ok(Self {
+        let mut snapshot = Self::empty();
+        snapshot.prepare()?;
+        Ok(snapshot)
+    }
+    pub fn prepare(&mut self) -> Result<()> {
+        if self.raw.is_empty() {
+            let text = buffer()?;
+            let raw = buffer()?;
+            self.text = text;
+            self.raw = raw;
+        }
+        Ok(())
+    }
+    pub fn empty() -> Self {
+        Self {
             valid: false,
             has_output: false,
             key: Key::default(),
@@ -80,13 +94,13 @@ impl Snapshot {
             state: a::ConsoleState::default(),
             lines: [Line::default(); LINE_MAX],
             line_count: 0,
-            text: buffer()?,
+            text: Vec::new(),
             text_len: 0,
-            raw: buffer()?,
+            raw: Vec::new(),
             raw_len: 0,
             complete_raw_len: 0,
             tail_columns: 0,
-        })
+        }
     }
     pub fn lines(&self) -> &[Line] {
         &self.lines[..self.line_count]
@@ -154,6 +168,9 @@ impl Snapshot {
         self.same_configuration(key) && self.key.revision == key.revision
     }
     pub fn refresh(&mut self, key: Key, state: a::ConsoleState, raw_input: &[u8]) -> Stats {
+        if key.owner.instance_id != 0 && key.width > 0 && key.height > 0 && self.prepare().is_err() {
+            return Stats::default();
+        }
         let input = &raw_input[..raw_input.len().min(OUTPUT_MAX)];
         let complete = complete_prefix(input);
         let mut old = [(0u64, 0u16); LINE_MAX];

@@ -180,8 +180,7 @@ fn scene<M: Memory>(
             0
         }
     }
-    let mut keys = vec![a::ConsoleInputEvent::default(); 4 * crate::input::console::CAPACITY];
-    let hosted = hosted::State::new(&mut keys).unwrap();
+    let hosted = hosted::State::new().unwrap();
     let mut run = [0; 128];
     let mut shell = State::new(&mut run).unwrap();
     shell.config.background = background;

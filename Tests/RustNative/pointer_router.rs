@@ -36,7 +36,7 @@ unsafe extern "C" fn gui_host_input(
 }
 use r4os_sdk::gui::{Role, SessionStorage};
 fn with_router(
-    case: impl FnOnce(&App2<'_>, &mut Session<'_, '_>, &mut Shell<'_>, &mut Hosted<'_>, &Manager<'_>),
+    case: impl FnOnce(&App2<'_>, &mut Session<'_, '_>, &mut Shell<'_>, &mut Hosted, &Manager<'_>),
 ) {
     crate::standard_fixture::with(|_| {
         let sys = a::generation2::R4XStartR4Sys2::default();
@@ -117,9 +117,7 @@ fn with_router(
             Session::open2(storage.as_mut(), &app, Role::DesktopHost, &mut timers).unwrap();
         let mut shell_input = [0; 128];
         let mut shell = Shell::new(&mut shell_input).unwrap();
-        let mut console_input =
-            vec![a::ConsoleInputEvent::default(); 4 * crate::input::console::CAPACITY];
-        let mut hosted = Hosted::new(&mut console_input).unwrap();
+        let mut hosted = Hosted::new().unwrap();
         let outputs = Manager::new().unwrap();
         case(&app, &mut session, &mut shell, &mut hosted, &outputs);
     });
@@ -178,7 +176,7 @@ fn hover_damage_tracks_chrome_taskbar_and_open_system_menu() {
                 target_damage(target, hosted, shell, &mut dirty, 1280, 720);
                 eprintln!(
                     "hover target={} damage={:?} client={:?}",
-                    target as u16,
+                    target.raw(),
                     dirty.bounds(),
                     client
                 );

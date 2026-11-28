@@ -5,9 +5,8 @@ use crate::runtime::launch_wire as w;
 
 #[derive(Default)]
 pub(super) struct Owner {
-    // Real Desktop slots plus one copied admission/error awaiting its ACK.
-    // This does not add a window or change the loader's slot reservation.
-    receipts: [Option<Receipt>; crate::windows::controller::SLOT_COUNT + 1],
+    // Unacknowledged mailbox operations have an independent lifetime.
+    receipts: alloc::vec::Vec<Option<Receipt>>,
 }
 struct Receipt {
     value: w::Message,
@@ -34,9 +33,11 @@ impl Owner {
         if self.candidate(work).is_none() {
             return false;
         }
-        let Some(index) = self.receipts.iter().position(Option::is_none) else {
-            return false;
-        };
+        let index = self.receipts.iter().position(Option::is_none).unwrap_or(self.receipts.len());
+        if index == self.receipts.len() {
+            if self.receipts.try_reserve(1).is_err() { return false; }
+            self.receipts.push(None);
+        }
         self.receipts[index] = Some(Receipt {
             value: work,
             link: None,
@@ -49,7 +50,7 @@ impl Owner {
 pub(super) fn failure_code(error: &crate::hosted::launch::Failure) -> (u32, i32) {
     use crate::hosted::launch::Failure;
     match error {
-        Failure::WindowCapacity { .. } => (6, 0),
+        Failure::Memory => (6, a::program_handle_error_no_memory),
         Failure::Attachment => (8, 0),
         Failure::Classification(error) | Failure::Loader(error) => (
             7,
@@ -476,18 +477,20 @@ mod tests {
         assert!(owner.find(b).is_some());
     }
     #[test]
-    fn bounded_receipts_keep_all_existing_keys_when_admission_is_full() {
+    fn receipt_growth_keeps_every_original_key_and_reuses_acknowledged_storage() {
         let mut owner = Owner::default();
-        let count = owner.receipts.len();
+        let count = 24;
         for i in 0..count {
             assert!(owner.admit(work(i as u32 + 1)));
         }
+        assert!(owner.admit(work(100)));
         assert!(!owner.admit(work(100)));
         for i in 0..count {
             assert!(owner.find(work(i as u32 + 1)).is_some());
         }
         owner.receipts[1] = None; // Exact terminal ACK and reference release.
-        assert!(owner.admit(work(100)));
+        assert!(owner.admit(work(101)));
+        assert_eq!(owner.find(work(101)), Some(1));
         assert!(owner.find(work(1)).is_some());
         assert!(owner.find(work(100)).is_some());
     }

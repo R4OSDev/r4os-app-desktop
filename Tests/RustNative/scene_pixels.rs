@@ -79,8 +79,8 @@ fn check_scene_sequence(movement: bool) {
             );
         }
         let mut clients = Clients::default();
-        let consoles = core::array::from_fn(|_| Snapshot::new().unwrap());
-        let texts = core::array::from_fn(|_| Surface::default());
+        let consoles = core::array::from_fn::<_, 4, _>(|_| Snapshot::new().unwrap());
+        let texts = core::array::from_fn::<_, 4, _>(|_| Surface::default());
         let mut items = Items::new().unwrap();
         for (i, name) in [
             b"C:\\DIR".as_slice(),
@@ -168,7 +168,7 @@ fn check_scene_sequence(movement: bool) {
                 console_path: b"C:\\APPS\\Term.R4X",
                 console_args: b"/ARG",
                 font: a::gui_font_builtin_id,
-                terminal_mode: case == 6,
+                terminal: (case == 6).then_some(0),
                 blink: true,
             },
             shell: Shell {
@@ -227,7 +227,7 @@ fn check_scene_sequence(movement: bool) {
                 &OriginalColors,
                 &mut canvas,
                 &scene,
-                core::array::from_fn(|_| None),
+                core::array::from_fn::<_, 4, _>(|_| None),
                 &regions,
                 &mut cache,
                 &mut Builtin,
@@ -251,7 +251,7 @@ fn check_scene_sequence(movement: bool) {
             let mut fresh = software::Owner::new(128 * 1024 * 1024).unwrap();
             let mut target = CpuScene::new(&mut reference, w as i32, h as i32).unwrap();
             unsafe { compose(&mut fresh, &OriginalColors, &mut target, &scene,
-                core::array::from_fn(|_| None), &[full], &mut Cache::new().unwrap(),
+                core::array::from_fn::<_, 4, _>(|_| None), &[full], &mut Cache::new().unwrap(),
                 &mut Builtin, &mut NoIcons, &mut Renderer::default(), || {}) }.unwrap();
             assert_eq!(pixels.iter().zip(&reference).position(|(a,b)| a!=b), None, "incremental scene step {step}");
             continue;

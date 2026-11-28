@@ -54,7 +54,7 @@ pub fn target_for_index(index: usize) -> Target {
     TARGETS.get(index).copied().unwrap_or(Target::None)
 }
 pub fn index_for_target(target: Target) -> Option<usize> {
-    let n = (target as u16).checked_sub(Target::DesktopIcon1 as u16)?;
+    let n = (target.raw()).checked_sub(Target::DesktopIcon1.raw())?;
     (n < 32).then_some(n as usize)
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

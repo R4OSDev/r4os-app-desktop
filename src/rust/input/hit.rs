@@ -13,7 +13,7 @@ use crate::{
     windows::controller::Controller,
 };
 pub fn target(scene: &Scene<'_>, x: i32, y: i32) -> Target {
-    if scene.hosted.terminal_mode {
+    if scene.hosted.terminal.is_some() {
         return Target::None;
     }
     let (w, h) = (scene.width, scene.height);

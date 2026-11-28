@@ -1,98 +1,59 @@
-//! One bounded SDK producer queue per exact process generation. Only an
-//! accepted prefix is retired; a failed call retains its complete suffix.
+//! Per-session input queue. Only the prefix acknowledged by the guest is
+//! retired. Storage is acquired on first input and released on rebind.
+use alloc::collections::VecDeque;
 use r4os_contract as abi;
-use r4os_sdk::{gui::InputQueue, storage::Result};
+use r4os_sdk::storage::{Error, Result};
 pub const CAPACITY: usize = 4096;
-pub struct Pending<'b> {
+
+#[derive(Default)]
+pub struct Pending {
     handle: abi::ProgramProcessHandle,
-    queue: InputQueue<'b>,
-    queued: usize,
+    queue: VecDeque<abi::ConsoleInputEvent>,
     last_error: i32,
 }
-impl<'b> Pending<'b> {
-    pub fn new(buffer: &'b mut [abi::ConsoleInputEvent; CAPACITY]) -> Result<Self> {
-        Ok(Self {
-            handle: abi::ProgramProcessHandle::default(),
-            queue: InputQueue::new(buffer)?,
-            queued: 0,
-            last_error: 0,
-        })
-    }
-    pub fn queued(&self) -> usize {
-        self.queued
-    }
-    pub fn last_error(&self) -> i32 {
-        self.last_error
-    }
+impl Pending {
+    pub fn queued(&self) -> usize { self.queue.len() }
+    pub fn last_error(&self) -> i32 { self.last_error }
     pub fn bind(&mut self, handle: abi::ProgramProcessHandle) -> Result<()> {
-        if self.handle.instance_id == handle.instance_id
-            && self.handle.generation == handle.generation
-        {
-            return Ok(());
+        if self.handle.instance_id != handle.instance_id || self.handle.generation != handle.generation {
+            self.queue = VecDeque::new();
+            self.last_error = 0;
+            self.handle = handle;
         }
-        self.queue.clear()?;
-        self.queued = 0;
-        self.last_error = 0;
-        self.handle = handle;
         Ok(())
     }
-    /// The native ConsolePushEvents call synchronously copies the batch. The
-    /// supplied adapter cannot retain or reenter this queue's read loan.
-    pub fn flush(
-        &mut self,
-        mut push: impl FnMut(abi::ProgramProcessHandle, &[abi::ConsoleInputEvent]) -> i32,
-    ) -> Result<()> {
-        if self.handle.instance_id == 0 || self.queued == 0 {
-            return Ok(());
-        }
-        let batch = self.queue.peek()?;
-        let count = batch.len().min(64);
-        let result = push(self.handle, &batch[..count]);
+    pub fn flush(&mut self, mut push: impl FnMut(abi::ProgramProcessHandle, &[abi::ConsoleInputEvent]) -> i32) -> Result<()> {
+        if self.handle.instance_id == 0 || self.queue.is_empty() { return Ok(()); }
+        let (first, _) = self.queue.as_slices();
+        let count = first.len().min(64);
+        let result = push(self.handle, &first[..count]);
         if result < 0 || result as usize > count {
             self.last_error = if result < 0 { result } else { -1 };
-            return Ok(());
+        } else {
+            self.queue.drain(..result as usize);
+            self.last_error = 0;
         }
-        assert!(
-            self.queue.consume(result as usize)?,
-            "exact acknowledged console prefix"
-        );
-        self.queued -= result as usize;
-        self.last_error = 0;
         Ok(())
     }
+    fn reserve(&mut self, count: usize) -> Result<bool> {
+        if count > CAPACITY - self.queue.len() { return Ok(false); }
+        self.queue.try_reserve(count).map_err(|_| Error::Raw(r4os_contract::program_handle_error_no_memory))?;
+        Ok(true)
+    }
     pub fn bytes(&mut self, input: &[u8]) -> Result<bool> {
-        if input.len() > CAPACITY - self.queued {
-            return Ok(false);
-        }
-        for byte in input {
-            let event = abi::ConsoleInputEvent {
-                kind: abi::console_input_event_utf8_byte,
-                value: u32::from(*byte),
-                ..abi::ConsoleInputEvent::default()
-            };
-            assert!(
-                self.queue.append(&[event])?,
-                "preflighted current UTF8 byte admission"
-            );
-            self.queued += 1;
-        }
+        if !self.reserve(input.len())? { return Ok(false); }
+        self.queue.extend(input.iter().map(|byte| abi::ConsoleInputEvent {
+            kind: abi::console_input_event_utf8_byte, value: u32::from(*byte), ..Default::default()
+        }));
         Ok(true)
     }
     pub fn key(&mut self, value: u32) -> Result<bool> {
-        let kind = if super::keys::is_text_key(value) {
-            abi::console_input_event_text
-        } else if value <= 255 && super::keys::is_app_key(value) {
-            abi::console_input_event_key
-        } else {
-            return Ok(false);
-        };
-        let accepted = self.queue.append(&[abi::ConsoleInputEvent {
-            kind,
-            value,
-            ..abi::ConsoleInputEvent::default()
-        }])?;
-        self.queued += usize::from(accepted);
-        Ok(accepted)
+        let kind = if super::keys::is_text_key(value) { abi::console_input_event_text }
+            else if value <= 255 && super::keys::is_app_key(value) { abi::console_input_event_key }
+            else { return Ok(false); };
+        if !self.reserve(1)? { return Ok(false); }
+        self.queue.push_back(abi::ConsoleInputEvent { kind, value, ..Default::default() });
+        Ok(true)
     }
 }
 #[cfg(test)]
@@ -100,8 +61,7 @@ mod tests {
     use super::*;
     #[test]
     fn original_zero_partial_failed_ack_suffix_and_exact_old_binding() {
-        let mut data = [abi::ConsoleInputEvent::default(); CAPACITY];
-        let mut pending = Pending::new(&mut data).unwrap();
+        let mut pending = Pending::default();
         pending
             .bind(abi::ProgramProcessHandle {
                 instance_id: 37,
@@ -110,7 +70,7 @@ mod tests {
             })
             .unwrap();
         let mut result = 0;
-        fn flush(p: &mut Pending<'_>, result: i32) -> (u32, u32) {
+        fn flush(p: &mut Pending, result: i32) -> (u32, u32) {
             let (mut value, mut kind) = (0, 0);
             p.flush(|handle, events| {
                 assert!(handle.instance_id == 37 && handle.generation == 1 && !events.is_empty());

@@ -1,5 +1,6 @@
 //! Main-task WINSVC retry and four-slot geometry publication policy.
 //! Failed sessions stay closed until explicit registration/reopen.
+use crate::windows::slots::Slots;
 #[derive(Default)]
 pub struct Gate {
     available: bool,
@@ -62,10 +63,12 @@ impl Session {
 }
 #[derive(Default)]
 pub struct GeometryUpdates {
-    pending: [bool; 4],
-    deadlines: [u64; 4],
+    pending: Slots<bool>,
+    deadlines: Slots<u64>,
 }
 impl GeometryUpdates {
+    pub fn ensure(&mut self, len: usize) -> bool { self.pending.ensure(len) && self.deadlines.ensure(len) }
+    pub fn reset(&mut self) { self.pending.fill(false); self.deadlines.fill(0); }
     pub fn queue(&mut self, index: usize, now: u64, interval: u64) {
         if !self.pending[index] {
             self.deadlines[index] = now.saturating_add(interval.max(1));
@@ -81,7 +84,7 @@ impl GeometryUpdates {
     }
     pub fn delay(&self, now: u64, limit: u64) -> u64 {
         let mut result = limit;
-        for (pending, deadline) in self.pending.iter().zip(self.deadlines) {
+        for (pending, deadline) in self.pending.iter().zip(self.deadlines.iter()) {
             if *pending {
                 result = result.min(deadline.saturating_sub(now));
             }

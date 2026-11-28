@@ -119,7 +119,7 @@ pub fn shell_damage(shell: &Shell<'_>, dirty: &mut Dirty, width: i32, height: i3
 }
 fn target_damage(
     target: Target,
-    hosted: &Hosted<'_>,
+    hosted: &Hosted,
     shell: &Shell<'_>,
     dirty: &mut Dirty,
     w: i32,
@@ -127,7 +127,7 @@ fn target_damage(
 ) {
     // Taskbar buttons share their window's action owner, but their hover is
     // painted on the taskbar. Classify that surface before window ownership.
-    if (140..=149).contains(&(target as u16)) || (120..=133).contains(&(target as u16)) {
+    if (140..=149).contains(&(target.raw())) || target.is_taskbar_window() || (124..=133).contains(&target.raw()) {
         dirty.invalidate(Rect::new(0, h - s::TASKBAR_H, w, s::TASKBAR_H));
     } else if let Some(i) = Controller::index_for_target(target) {
         let win = &hosted.model.windows.windows()[i];
@@ -144,8 +144,8 @@ fn target_damage(
         if let Some(menu) = shell.system_menu.filter(|menu| menu.index == i) {
             dirty.invalidate(Rect::new(menu.x, menu.y, 150, 108));
         }
-    } else if (150..=181).contains(&(target as u16)) {
-        if let Some(item) = shell.folder.items.entries().get(target as usize - 150) {
+    } else if (150..=181).contains(&(target.raw())) {
+        if let Some(item) = shell.folder.items.entries().get(target.raw() - 150) {
             dirty.invalidate(item_rect(item));
         }
     } else {
@@ -167,7 +167,7 @@ impl Router {
         &mut self,
         input: &mut State,
         shell: &mut Shell<'_>,
-        hosted: &mut Hosted<'_>,
+        hosted: &mut Hosted,
         outputs: &Manager<'_>,
         app: &App2<'_>,
         session: &mut Session<'_, '_>,
@@ -195,7 +195,7 @@ impl Router {
         }
         // Terminal mode has no pointer UI. Preserve wheel scroll and button
         // history without repainting hidden shell chrome or a software cursor.
-        if hosted.terminal_mode {
+        if hosted.terminal_index().is_some() {
             if mouse.wheel != 0 {
                 hosted.scroll_console(0, mouse.wheel.saturating_mul(3), dirty);
             }
@@ -327,8 +327,8 @@ impl Router {
                             }
                             hosted.changes(&change, session, app, tick, dirty);
                         }
-                    } else if (150..=181).contains(&(target as u16)) && !shell.blocked() {
-                        let i = target as usize - 150;
+                    } else if (150..=181).contains(&(target.raw())) && !shell.blocked() {
+                        let i = target.raw() - 150;
                         if let Some(item) = shell.folder.items.entries().get(i) {
                             self.item = Some(ItemDrag {
                                 index: i,
@@ -501,7 +501,7 @@ impl Router {
                     );
                 }
                 if pressed == target {
-                    if (150..=181).contains(&(target as u16)) && !input.double_click {
+                    if (150..=181).contains(&(target.raw())) && !input.double_click {
                         return Action::None;
                     }
                     shell_damage(shell, dirty, width, height);

@@ -2,7 +2,7 @@
 //! Exact completed generations gate lifecycle; providers receive only short
 //! SDK loans and never a pointer to this model or its window/controller state.
 use super::{
-    client::{Clients, Completion, Origin},
+    client::{Clients, Origin},
     frame_reader::SessionReader,
     frame_snapshot::Refresh,
     gui::Host,
@@ -13,36 +13,37 @@ use super::{
 use crate::{
     render::geometry::{Dirty, Rect},
     windows::{
-        controller::{Changes, Controller, DisplayBounds, SLOT_COUNT},
+        controller::{Changes, Controller, DisplayBounds},
         window::Kind,
     },
 };
 use r4os_contract as a;
 use r4os_sdk::{App2, gui::Session, resources::Resources};
+use crate::windows::slots::{Slots, WindowBits};
 pub trait GraphicsRetirement {
     fn retire(&mut self, index: usize, handle: a::ProgramProcessHandle) -> bool;
 }
 pub struct Report {
     pub changed: bool,
-    pub adopted: u8,
-    pub retired: [Option<Completion>; SLOT_COUNT],
-    pub report_error: u8,
-    pub leave_terminal_mode: bool,
+    pub adopted: WindowBits,
+    pub retired: WindowBits,
+    pub report_error: WindowBits,
+    pub leave_terminal_mode: WindowBits,
     pub focus_mirror: Option<usize>,
 }
 #[derive(Default)]
 pub struct FrameReport {
     pub changed: bool,
-    pub metadata: u8,
+    pub metadata: WindowBits,
 }
 impl Default for Report {
     fn default() -> Self {
         Self {
             changed: false,
-            adopted: 0,
-            retired: [None; SLOT_COUNT],
-            report_error: 0,
-            leave_terminal_mode: false,
+            adopted: Default::default(),
+            retired: Default::default(),
+            report_error: Default::default(),
+            leave_terminal_mode: Default::default(),
             focus_mirror: None,
         }
     }
@@ -51,38 +52,42 @@ impl Default for Report {
 pub struct Model {
     pub windows: Controller,
     pub clients: Clients,
-    pub gui_pending: [super::gui_pending::Pending; SLOT_COUNT],
+    pub gui_pending: Slots<super::gui_pending::Pending>,
     pub inventory: Inventory,
     // Main-task launch generations; no provider receives this reservation map.
-    launches: [u64; SLOT_COUNT],
-    cancelled_launches: u8,
+    launches: Slots<u64>,
+    cancelled_launches: Slots<bool>,
 }
 impl Model {
+    pub fn ensure(&mut self, len: usize) -> bool {
+        self.clients.ensure(len) && self.gui_pending.ensure(len) && self.launches.ensure(len)
+            && self.cancelled_launches.ensure(len) && self.windows.ensure(len)
+    }
     pub(crate) fn reserve_launch(&mut self, index: usize, ticket: u64) -> bool {
         if ticket == 0 || !self.free(index) {
             return false;
         }
         self.launches[index] = ticket;
-        self.cancelled_launches &= !(1 << index);
+        self.cancelled_launches[index] = false;
         true
     }
     pub(crate) fn cancel_launch(&mut self, index: usize) -> bool {
         if !self.launches.get(index).is_some_and(|ticket| *ticket != 0) {
             return false;
         }
-        self.cancelled_launches |= 1 << index;
+        self.cancelled_launches[index] = true;
         true
     }
     pub(crate) fn launch_cancelled(&self, index: usize) -> bool {
         self.launches.get(index).is_some_and(|ticket| *ticket != 0)
-            && self.cancelled_launches & (1 << index) != 0
+            && self.cancelled_launches[index]
     }
     pub(crate) fn release_launch(&mut self, index: usize, ticket: u64) -> bool {
         if ticket == 0 || self.launches.get(index) != Some(&ticket) {
             return false;
         }
         self.launches[index] = 0;
-        self.cancelled_launches &= !(1 << index);
+        self.cancelled_launches[index] = false;
         true
     }
     pub(crate) fn pending_launches(&self) -> usize {
@@ -110,7 +115,7 @@ impl Model {
                 .unwrap()
                 .diagnostic_owner(handle);
         }
-        if index == 0 || index >= SLOT_COUNT || !self.free(index) {
+        if index >= self.windows.windows().len() || !self.free(index) {
             return false;
         }
         if Host::new(session).associate(&handle, index) != a::program_handle_ok {
@@ -156,7 +161,7 @@ impl Model {
     /// Diagnostic children remain explicitly owned by their controller.
     pub unsafe fn synchronize(
         &mut self,
-        app: &App2<'_>,
+        _app: &App2<'_>,
         _resources: &Resources<'_>,
         programs: &Programs<'_>,
         session: &mut Session<'_, '_>,
@@ -165,17 +170,14 @@ impl Model {
         now: u64,
         tick_hz: u32,
         last_global_exit: i32,
-        work_areas: &[Rect; SLOT_COUNT],
+        work_areas: &[Rect],
         bounds: DisplayBounds,
     ) -> Report {
         let mut report = Report::default();
-        if !self.inventory.refresh(app) {
-            return report;
-        }
         let Some(current) = self.inventory.current() else {
             return report;
         };
-        for index in 0..SLOT_COUNT {
+        for index in 0..self.windows.windows().len() {
             let window = self.windows.window_mut(index).unwrap();
             let client = self.clients.slot_mut(index).unwrap();
             let before = window.frame_surface().rect;
@@ -196,11 +198,7 @@ impl Model {
                 }
             };
             match outcome {
-                Outcome::Retire {
-                    handle,
-                    exit_code,
-                    report_error,
-                } => {
+                Outcome::Retire { report_error, .. } => {
                     let retired = {
                         let mut reader = SessionReader::new(session);
                         client.detach(&mut reader, |handle| graphics.retire(index, handle))
@@ -209,9 +207,9 @@ impl Model {
                         continue;
                     }
                     self.gui_pending[index].forget();
-                    report.retired[index] = Some(Completion { handle, exit_code });
+                    report.retired.insert(index);
                     if report_error {
-                        report.report_error |= 1 << index;
+                        report.report_error.insert(index);
                     }
                     window.bind_instance(0);
                     if let Some(change) = self.windows.close_unbound(index) {
@@ -231,7 +229,7 @@ impl Model {
                 Outcome::Closing {
                     leave_terminal_mode,
                 } => {
-                    report.leave_terminal_mode |= leave_terminal_mode;
+                    if leave_terminal_mode { report.leave_terminal_mode.insert(index); }
                     dirty.invalidate(before);
                     report.changed = true;
                 }
@@ -251,8 +249,8 @@ impl Model {
                     & (a::ProgramInstanceFlag::close_requested
                         | a::ProgramInstanceFlag::desktop_host)
                     != 0
-                || info.window_id < 1
-                || info.window_id >= SLOT_COUNT as i32
+                || info.window_id < 0
+                || info.window_id as usize >= self.windows.windows().len()
                 || self.clients.find(handle).is_some()
             {
                 continue;
@@ -261,7 +259,7 @@ impl Model {
             let index = if self.free(previous) {
                 previous
             } else {
-                let Some(index) = (1..SLOT_COUNT).find(|i| self.free(*i)) else {
+                let Some(index) = (0..self.windows.windows().len()).find(|i| self.free(*i)) else {
                     continue;
                 };
                 index
@@ -325,7 +323,7 @@ impl Model {
                 now,
             );
             report.focus_mirror = Some(index);
-            report.adopted |= 1 << index;
+            report.adopted.insert(index);
             report.changed = true;
             change.invalidate(&self.windows, bounds, dirty);
         }
@@ -348,12 +346,12 @@ impl Model {
         &mut self,
         _app: &App2<'_>,
         session: &mut Session<'_, '_>,
-        work_areas: &[Rect; SLOT_COUNT],
+        work_areas: &[Rect],
         dirty: &mut Dirty,
         now: u64,
     ) -> FrameReport {
         let mut report = FrameReport::default();
-        for index in 0..SLOT_COUNT {
+        for index in 0..self.windows.windows().len() {
             let client = self.clients.slot_mut(index).unwrap();
             let window = self.windows.window_mut(index).unwrap();
             if !client.bound()
@@ -375,7 +373,7 @@ impl Model {
                     if change.title || change.geometry {
                         dirty.invalidate(before);
                         dirty.invalidate(window.frame_surface().rect);
-                        report.metadata |= 1 << index;
+                        report.metadata.insert(index);
                     }
                     if change.geometry {
                         resize(
@@ -518,7 +516,7 @@ pub fn request_action_paint(
 pub fn announce(
     windows: &Controller,
     clients: &Clients,
-    pending: &mut [super::gui_pending::Pending; SLOT_COUNT],
+    pending: &mut [super::gui_pending::Pending],
     change: &Changes,
     session: &mut Session<'_, '_>,
     now: u64,
@@ -527,11 +525,10 @@ pub fn announce(
         if window.instance_id() == 0 || window.kind() != Kind::App {
             continue;
         }
-        let mask = 1 << index;
-        if (change.geometry | change.minimized | change.maximized | change.restored) & mask != 0 {
+        if change.geometry.contains(index) || change.minimized.contains(index) || change.maximized.contains(index) || change.restored.contains(index) {
             let _ = Host::new(session).publish_info(window.instance_id(), &window.gui_info(index));
         }
-        if change.minimized & mask != 0 {
+        if change.minimized.contains(index) {
             pending[index].cancel_for(
                 &mut super::gui_pending::Native(session),
                 clients.slots()[index].handle(),
@@ -540,7 +537,7 @@ pub fn announce(
                 now,
             );
         }
-        if change.resized & mask != 0 {
+        if change.resized.contains(index) {
             resize(
                 clients.slots()[index].handle(),
                 index,

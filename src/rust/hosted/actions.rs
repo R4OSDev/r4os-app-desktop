@@ -1,5 +1,6 @@
 //! Explicit delegated WM work on the main task. A transport retry carries the
 //! immutable original receipt; only a new admitted operation can change WM.
+use crate::windows::slots::Slots;
 use super::{
     model,
     process::{self, Programs},
@@ -28,16 +29,16 @@ pub(super) struct Slot {
 }
 #[derive(Default)]
 pub struct Actions {
-    pub(super) slots: [Slot; 4],
+    pub(super) slots: Slots<Slot>,
     pub(super) revision: u64,
     pub(super) composition: u64,
-    pub(super) scene_generations: [u64; 4],
+    pub(super) scene_generations: Slots<u64>,
     route: Option<(u64, u8)>,
-    pub(super) native: [Option<super::action_frames::Native>; 4],
+    pub(super) native: Slots<Option<super::action_frames::Native>>,
     pointer_pending: Option<(usize, a::DesktopActionRequest)>,
     pointer_cancel: Option<a::DesktopActionToken>,
 }
-fn generation(hosted: &Hosted<'_>, index: usize) -> u64 {
+fn generation(hosted: &Hosted, index: usize) -> u64 {
     let client = &hosted.model.clients.slots()[index];
     let frame = client.frames().view();
     if frame.valid && process::same(frame.info.owner, client.handle()) {
@@ -47,6 +48,7 @@ fn generation(hosted: &Hosted<'_>, index: usize) -> u64 {
     }
 }
 impl Actions {
+    pub fn ensure(&mut self, len: usize) -> bool { self.scene_generations.ensure(len) && self.native.ensure(len) && self.slots.ensure(len) }
     pub(super) fn sync(
         &mut self,
         index: usize,
@@ -55,7 +57,7 @@ impl Actions {
         frame: u64,
         force: bool,
     ) {
-        if index >= 4 || !process::valid(identity.owner) {
+        if index >= self.slots.len() || !process::valid(identity.owner) {
             return;
         }
         let same_window = self.slots[index].state.window.same(&identity);
@@ -93,7 +95,7 @@ impl Actions {
         self.native[index] = None;
     }
     pub fn clear(&mut self, index: usize) {
-        if index < 4 {
+        if index < self.slots.len() {
             if self.pointer_pending.is_some_and(|(i, _)| i == index) {
                 self.pointer_pending = None;
             }
@@ -114,7 +116,7 @@ impl Actions {
         tick: u64,
         result: i32,
     ) {
-        if index < 4 {
+        if index < self.slots.len() {
             self.slots[index].receipt = Some(Receipt {
                 request,
                 applied: self.slots[index].state,
@@ -129,7 +131,7 @@ impl Actions {
         &mut self,
         index: usize,
         mode: a::WindowModeExchange,
-        hosted: &Hosted<'_>,
+        hosted: &Hosted,
     ) -> a::DesktopWindowExchange {
         if mode.flags != 1 {
             self.sync(
@@ -178,7 +180,7 @@ impl Actions {
         index: usize,
         identity: a::WindowModeIdentity,
         reply: a::DesktopActionReply,
-        hosted: &mut Hosted<'_>,
+        hosted: &mut Hosted,
         manager: &Manager<'_>,
         app: &App2<'_>,
         session: &mut Session<'_, '_>,
@@ -188,7 +190,7 @@ impl Actions {
         height: i32,
         fallback_tick: u64,
     ) {
-        if index >= 4
+        if index >= self.slots.len()
             || !process::same(identity.owner, hosted.model.clients.slots()[index].handle())
         {
             return;
@@ -372,7 +374,7 @@ impl Actions {
         };
         // Publish actual geometry/focus/capture consequences now. Tagged
         // resize is emitted only after the server ACKs this original receipt.
-        change.resized = 0;
+        change.resized = Default::default();
         hosted.changes(&change, session, app, now, dirty);
         self.sync(
             index,
@@ -399,7 +401,7 @@ impl Actions {
         let changed = self.route.is_some_and(|old| old != key);
         self.route = Some(key);
         if changed {
-            for i in 0..4 {
+            for i in 0..self.slots.len() {
                 let state = self.slots[i].state;
                 if process::valid(state.window.owner) {
                     self.sync(i, state.window, state.info, state.frame_before, true);
@@ -407,8 +409,8 @@ impl Actions {
             }
         }
     }
-    pub fn prepare_scene(&mut self, hosted: &Hosted<'_>) {
-        for i in 0..4 {
+    pub fn prepare_scene(&mut self, hosted: &Hosted) {
+        for i in 0..self.slots.len() {
             let identity = self.slots[i].state.window;
             if !process::valid(identity.owner) {
                 continue;

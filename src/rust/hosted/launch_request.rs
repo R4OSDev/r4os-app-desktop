@@ -19,12 +19,12 @@ pub fn request(value: &a::ProgramHostLaunchRequest, now: u64) -> Option<Launch> 
     Launch::program(bytes_z(&value.path), args, policy).ok()
 }
 pub fn take(
-    hosted: &super::runtime::State<'_>,
+    hosted: &super::runtime::State,
     session: &mut r4os_sdk::gui::Session<'_, '_>,
     now: u64,
 ) -> Option<Launch> {
-    for window in &hosted.model.windows.windows()[1..] {
-        if window.instance_id() != 0 {
+    for window in hosted.model.windows.windows() {
+        if window.kind() == crate::windows::window::Kind::App && window.instance_id() != 0 {
             if let Some(value) = super::gui::Host::new(session).take_launch(window.instance_id()) {
                 return request(&value, now);
             }

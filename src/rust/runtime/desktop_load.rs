@@ -35,38 +35,27 @@ impl<'a, 'input> Desktop<'a, 'input> {
             if origin.is_some_and(|o| o.link_serial != 0) && self.loads.pending_single(request.path()) {
                 return Err(Failure::Loader(r4os_sdk::storage::Error::Raw(a::desktop_link_result_unavailable)));
             }
-            let cancelled = core::array::from_fn(|i| self.hosted.model.launch_cancelled(i));
+            let cancelled = |i| self.hosted.model.launch_cancelled(i);
             if let Some(index) = self.loads.pending_path(request.path(), origin, cancelled) {
                 self.hosted
                     .focus(index, session, env.app, time.tick, &mut self.dirty);
                 return Ok(Accepted::Pending);
             }
         }
-        if !self.hosted.launch_capacity() {
-            return Err(Failure::WindowCapacity {
-                console: request.policy == a::LaunchPolicy::console,
-            });
-        }
+        if !self.hosted.launch_capacity() { return Err(Failure::Memory); }
         let primary = request.policy != a::LaunchPolicy::gui
             && (request.path().eq_ignore_ascii_case(hosted::TERMINAL)
                 || request
                     .path()
                     .eq_ignore_ascii_case(b"/R4OS/SOFTWARE/TERMINAL/TERMINAL.R4X"));
-        let index = if primary && self.hosted.model.free(0) {
-            Some(0)
-        } else {
-            (1..4).find(|&i| self.hosted.model.free(i)).or_else(|| {
-                (request.policy != a::LaunchPolicy::gui && self.hosted.model.free(0)).then_some(0)
-            })
+        let index = self.hosted.choose_slot(primary);
+        let len = index + 1;
+        if !self.ensure_window_storage(len) {
+            return Err(Failure::Memory);
         }
-        .ok_or(Failure::WindowCapacity {
-            console: request.policy == a::LaunchPolicy::console,
-        })?;
         let ticket = self.loads.ticket();
         if !self.hosted.model.reserve_launch(index, ticket) {
-            return Err(Failure::WindowCapacity {
-                console: request.policy == a::LaunchPolicy::console,
-            });
+            return Err(Failure::Attachment);
         }
         let mut caption = [0; 41];
         let title = if request.title().is_empty() {
@@ -84,12 +73,15 @@ impl<'a, 'input> Desktop<'a, 'input> {
                 Rect::new(rect.x, rect.y, w, h).clamp_inside(area)
             })
         };
-        self.hosted
+        if !self.hosted
             .model
             .windows
             .window_mut(index)
             .unwrap()
-            .begin_launch(CStr::from_bytes_until_nul(&caption).unwrap(), initial);
+            .begin_launch(CStr::from_bytes_until_nul(&caption).unwrap(), initial) {
+            self.release_load(index, ticket);
+            return Err(Failure::Memory);
+        }
         self.hosted
             .focus(index, session, env.app, time.tick, &mut self.dirty);
         self.bar();
@@ -101,7 +93,7 @@ impl<'a, 'input> Desktop<'a, 'input> {
                 index,
                 ticket,
                 request,
-                self.hosted.terminal_mode,
+                false,
                 origin,
                 origin.and_then(|work| self.launches.link_binding(work)),
             )
@@ -132,7 +124,7 @@ impl<'a, 'input> Desktop<'a, 'input> {
         time: Time,
         draining: bool,
     ) {
-        for index in 0..4 {
+        for index in 0..self.hosted.count() {
             let cancelled = draining || self.hosted.model.launch_cancelled(index);
             if cancelled {
                 self.loads.stop(index, time.nanoseconds);

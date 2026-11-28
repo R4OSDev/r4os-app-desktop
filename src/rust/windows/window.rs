@@ -319,8 +319,8 @@ impl Window {
     pub fn starting(&self) -> bool {
         self.starting
     }
-    pub fn begin_launch(&mut self, title: &CStr, initial: Option<Rect>) {
-        self.bind(Kind::App, 0, title);
+    pub fn begin_launch(&mut self, title: &CStr, initial: Option<Rect>) -> bool {
+        if !self.bind(Kind::App, 0, title) { return false; }
         if let Some(frame) = initial {
             self.slot_placement = Some(SlotPlacement {
                 normal: self.normal,
@@ -329,6 +329,7 @@ impl Window {
             self.set_normal(frame);
         }
         self.starting = true;
+        true
     }
     pub fn bind_app(&mut self, id: u32, title: &CStr) {
         self.bind(Kind::App, id, title);
@@ -336,10 +337,11 @@ impl Window {
     pub fn bind_console(&mut self, id: u32, title: &CStr) {
         self.bind(Kind::Terminal, id, title);
     }
-    fn bind(&mut self, kind: Kind, id: u32, title: &CStr) {
+    fn bind(&mut self, kind: Kind, id: u32, title: &CStr) -> bool {
         // A successful asynchronous start adopts the placeholder's lifetime.
         if !self.starting || id == 0 {
-            self.id = WindowId::allocate();
+            let Some(next) = WindowId::allocate() else { return false; };
+            self.id = Some(next);
         }
         self.leave_fullscreen();
         self.kind = kind;
@@ -351,6 +353,7 @@ impl Window {
         self.minimized = false;
         self.close_requested = false;
         self.close_requested_tick = 0;
+        true
     }
     pub fn unbind_instance(&mut self) {
         self.id = None;
